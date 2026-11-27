@@ -1,324 +1,127 @@
-
 # AnimeWall Backend
 
 **Find Your Anime Aesthetic.**
 
-AnimeWall is an anime wallpaper discovery and sharing platform. This repository contains its Python FastAPI backend, responsible for authentication, wallpaper management, category browsing, database operations and storage services.
+FastAPI + PostgreSQL backend for AnimeWall. The service provides authentication, categories, public wallpaper discovery, collections, favorites, private image submissions, rights moderation, signed downloads and admin content management.
 
-## Features
+## Current features
 
-- User registration and login
-- JWT-based access authentication
-- Argon2 password hashing
-- Authenticated user profile endpoint
-- Public wallpaper listing and detail endpoints
-- Category listing with published wallpaper counts
-- Wallpaper submission with unpublished-by-default status
-- Wallpaper rights and permission validation
-- Image format validation and SHA-256 checksums
-- Supabase Storage integration
-- Async PostgreSQL database access
-- Alembic database migrations
-- Consistent API error responses
-- Request ID middleware
-- Configurable CORS
-- Automated test suite
+- JWT access authentication, Argon2id password hashing, profile and logout/session invalidation.
+- Public categories and wallpaper browsing with search, category, anime, resolution, orientation, collection and featured filters.
+- Sort modes: `latest`, `popular`, `trending`, `likes` and `downloads`.
+- Pagination metadata (`page`, `page_size`, `pages`, `has_next`, `has_previous`) while retaining legacy `limit`/`offset` parameters.
+- Public collections and collection detail endpoints.
+- Authenticated server-side favorites; guest favorites can remain in frontend local storage.
+- Multipart wallpaper submissions with actual image validation, re-encoding to WebP, EXIF metadata removal and private staging storage.
+- Rights records and admin-only verification before public publishing or downloads.
+- Variant-aware short-lived signed download URLs and download-issuance analytics.
+- Admin dashboard, user management, submission moderation, wallpaper/category/collection management and safe soft-delete/storage cleanup.
+- Newsletter request capture. Entries remain `pending` until an email-confirmation provider is configured; the API does not send marketing email yet.
+- Health checks, request IDs, CORS configuration, API error envelopes and automated tests.
 
-## Tech Stack
+## Requirements
 
-| Component | Technology |
-|---|---|
-| Language | Python 3.12+ |
-| API Framework | FastAPI |
-| ASGI Server | Uvicorn |
-| Database | PostgreSQL |
-| ORM | SQLAlchemy |
-| Database Driver | asyncpg |
-| Migrations | Alembic |
-| Validation | Pydantic |
-| Authentication | JWT |
-| Password Hashing | Argon2 |
-| Image Processing | Pillow |
-| Storage | Supabase Storage |
-| Testing | Pytest, pytest-asyncio, HTTPX |
+- Python 3.12+
+- PostgreSQL 14+
+- Supabase Storage (required for image submission, public previews and signed downloads)
 
-## Project Structure
-
-```text
-backend/
-│
-├── alembic/
-│   └── versions/
-│
-├── app/
-│   ├── core/
-│   │   ├── config.py
-│   │   ├── exceptions.py
-│   │   └── middleware.py
-│   │
-│   ├── models/
-│   │   ├── base.py
-│   │   ├── category.py
-│   │   ├── user.py
-│   │   ├── wallpaper.py
-│   │   ├── wallpaper_asset.py
-│   │   └── wallpaper_rights.py
-│   │
-│   ├── routers/
-│   │   ├── auth.py
-│   │   ├── categories.py
-│   │   ├── health.py
-│   │   └── wallpapers.py
-│   │
-│   ├── schemas/
-│   ├── services/
-│   ├── database.py
-│   ├── dependencies.py
-│   └── main.py
-│
-├── docs/
-├── tests/
-├── alembic.ini
-├── pytest.ini
-├── requirements.txt
-└── .env.example
-```
-
-## Installation
-
-### 1. Clone the repository
-
-```bash
-git clone https://github.com/stoicdot/AnimeWALL.git
-cd AnimeWALL/backend
-```
-
-### 2. Create a virtual environment
-
-Windows:
+## Setup (Windows)
 
 ```cmd
 py -3.12 -m venv .venv
 .venv\Scripts\activate
-```
-
-Linux/macOS:
-
-```bash
-python3.12 -m venv .venv
-source .venv/bin/activate
-```
-
-### 3. Install dependencies
-
-```bash
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
-```
-
-### 4. Configure environment variables
-
-Create your local environment file:
-
-Windows CMD:
-
-```cmd
 if not exist .env copy .env.example .env
 ```
 
-Linux/macOS:
+Configure `.env` locally. Never commit or upload it.
 
-```bash
-cp .env.example .env
+```env
+DATABASE_URL=postgresql+asyncpg://USER:URL_ENCODED_PASSWORD@127.0.0.1:5432/animewall_db
+JWT_SECRET_KEY=GENERATE_A_LONG_RANDOM_SECRET
+JWT_ACCESS_TOKEN_EXPIRE_MINUTES=15
+SUPABASE_URL=https://YOUR_PROJECT.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=YOUR_SERVER_ONLY_SERVICE_ROLE_KEY
+SUPABASE_SUBMISSION_BUCKET=wallpaper-submissions
+SUPABASE_ORIGINALS_BUCKET=wallpaper-originals
+SUPABASE_PREVIEWS_BUCKET=wallpaper-previews
+SUPABASE_SIGNED_URL_EXPIRE_SECONDS=60
+CORS_ORIGINS=["http://127.0.0.1:5500","http://localhost:5500"]
+APP_ENV=development
+DEBUG=false
 ```
 
-Configure the values in `.env`:
+If the database password contains reserved URL characters such as `@`, `:`, `/`, `#` or `%`, URL-encode the password portion of `DATABASE_URL`.
 
-| Variable | Description |
-|---|---|
-| DATABASE_URL | PostgreSQL async connection URL |
-| JWT_SECRET_KEY | Secret used for signing access tokens |
-| JWT_ALGORITHM | JWT signing algorithm |
-| JWT_ACCESS_TOKEN_EXPIRE_MINUTES | Access-token lifetime |
-| SUPABASE_URL | Supabase project URL |
-| SUPABASE_SERVICE_ROLE_KEY | Backend-only Supabase service key |
-| SUPABASE_STORAGE_BUCKET | Storage bucket name |
-| CORS_ORIGINS | Allowed frontend origins |
-| APP_ENV | Application environment |
-| DEBUG | Debug mode |
+## Supabase buckets
 
-Generate a strong JWT secret locally. Never commit real secrets or your `.env` file.
+Create three buckets with these exact names (or change the matching environment variables):
 
-**Important:** Keep the Supabase service-role key on the backend only. Never expose it in frontend JavaScript.
+| Bucket | Access | Use |
+|---|---|---|
+| `wallpaper-submissions` | Private | Original files awaiting moderation |
+| `wallpaper-originals` | Private | Full-resolution source files; served only by short-lived signed URLs |
+| `wallpaper-previews` | Public read | Sanitized WebP preview and thumbnail assets |
 
-## Database Setup
+Keep the Supabase service-role key in the backend `.env` only. Do not put it in frontend JavaScript or a public repository. The preview bucket must allow public reads; the other two must remain private.
 
-AnimeWall uses PostgreSQL with asynchronous SQLAlchemy sessions.
+## Database migrations
 
-After configuring `DATABASE_URL` and creating the database, apply migrations:
+Apply all migrations:
 
-```bash
+```cmd
 python -m alembic upgrade head
 ```
 
-Check the current migration:
+Check the current revision:
 
-```bash
+```cmd
 python -m alembic current
 ```
 
-View migration history:
+The latest migration adds `submission_status`, moderation metadata, collections, collection memberships, favorites, download events and newsletter subscriber records. It is additive; it does not drop or recreate existing user/category/wallpaper tables.
 
-```bash
-python -m alembic history
-```
+## Run the API
 
-The migration chain includes:
-
-1. Phase 2 foundation
-2. User, category, wallpaper and wallpaper asset tables
-3. Wallpaper rights records
-
-## Running the Backend
-
-Start the development server:
-
-```bash
+```cmd
 python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-The API will be available at:
+- Swagger: http://127.0.0.1:8000/docs
+- ReDoc: http://127.0.0.1:8000/redoc
+- OpenAPI JSON: http://127.0.0.1:8000/openapi.json
+- Liveness: http://127.0.0.1:8000/api/health/live
+- Readiness: http://127.0.0.1:8000/api/health/ready
 
-```text
-http://127.0.0.1:8000
+## Tests
+
+```cmd
+python -m pytest -q
 ```
 
-### API Documentation
+## API overview
 
-| Resource | URL |
-|---|---|
-| Swagger UI | http://127.0.0.1:8000/docs |
-| ReDoc | http://127.0.0.1:8000/redoc |
-| OpenAPI JSON | http://127.0.0.1:8000/openapi.json |
+See [`docs/api-contract.md`](docs/api-contract.md) for endpoint details and response shape. See [`docs/operations.md`](docs/operations.md) for moderation, rights, storage and admin setup.
 
-## API Endpoints
+## Admin account
 
-All API endpoints use the `/api` prefix.
+Public registration always creates a regular `user`. Never send an admin role from the public client. Promote the first trusted administrator directly in PostgreSQL after registering that account:
 
-### Authentication
-
-| Method | Endpoint | Description |
-|---|---|---|
-| POST | `/api/auth/register` | Register a new user |
-| POST | `/api/auth/login` | Authenticate using email and password |
-| GET | `/api/auth/me` | Get current authenticated user |
-
-Protected endpoints require a Bearer access token.
-
-Example header:
-
-```http
-Authorization: Bearer YOUR_ACCESS_TOKEN
+```sql
+UPDATE users SET role = 'admin' WHERE email = 'YOUR_VERIFIED_ADMIN_EMAIL';
 ```
 
-### Categories
+Use a verified account you control. Subsequent role changes should use the authenticated admin API. Admin endpoints are enforced server-side by the user's database role, not by frontend visibility.
 
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/api/categories` | List active categories |
+## Important limitations
 
-Category counts include active, rights-verified, non-deleted wallpapers.
-
-### Wallpapers
-
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/api/wallpapers` | List published wallpapers |
-| GET | `/api/wallpapers/{public_id}` | Get public wallpaper details |
-| POST | `/api/wallpapers` | Submit a wallpaper (authentication required) |
-
-Wallpaper listing supports:
-
-- `limit`
-- `offset`
-- `category_id`
-- `search`
-
-Example:
-
-```http
-GET /api/wallpapers?limit=20&offset=0
-```
-
-New wallpaper submissions remain unpublished by default.
-
-### Health Checks
-
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/api/health/live` | Check API process |
-| GET | `/api/health/ready` | Check database connectivity |
-
-The readiness endpoint returns a service-unavailable response when the database cannot be reached.
-
-## Testing
-
-Run the complete test suite:
-
-```bash
-python -m pytest -v
-```
-
-The test suite covers:
-
-- Authentication and registration
-- Login and user access
-- Authorization dependencies
-- Category endpoints
-- Health checks
-- Image validation
-- Wallpaper rights verification
-- Password security
-- Storage operations
-- JWT token validation
-- Wallpaper listing and details
-- Wallpaper service logic
-
-## Security
-
-- Passwords are stored as secure Argon2 hashes.
-- Access tokens are signed using JWT.
-- Database credentials and signing keys belong in environment variables.
-- CORS uses configured origins.
-- User-submitted images are validated.
-- Wallpaper rights are checked before public display.
-- Error responses avoid exposing internal exception details.
-- Supabase service-role credentials must remain private.
-
-## Documentation
-
-Additional technical documentation is available in `docs/`:
-
-- `api-contract.md`
-- `architecture.md`
-- `database-schema.md`
-- `frontend-integration-audit.md`
-- `phase2-verification.md`
-
-## Current Implementation Scope
-
-The current backend implements authentication, categories, public wallpaper browsing, wallpaper details and authenticated wallpaper submission.
-
-Collections, favorites, newsletter delivery, a full admin dashboard, and refresh-token session endpoints are not currently implemented as API routes.
-
-Refer to the actual routers and OpenAPI specification for the current implementation.
-
-## License
-
-No open-source license has been specified yet. All rights and permissions for wallpaper artwork remain subject to their respective owners.
+- The frontend must call these endpoints and map the response aliases (`anime`, `artist`, `category`, `image`, `thumb`, `likes`, `downloads`) as needed. This backend package does not modify frontend code.
+- Signed download issuance is counted when the API issues a signed URL; it cannot prove that a browser completed the download.
+- Newsletter records stay pending until a proper confirmation email provider and unsubscribe workflow are configured.
+- A rights record must be reviewed by an administrator. A user-provided credit line, source URL or upload alone is not proof of distribution permission.
+- Configure production HTTPS, database backups, Supabase bucket policies, request rate limits and monitoring before public launch.
 
 ---
 
 **Made by Stoicdot**
-
-[GitHub](https://github.com/stoicdot)

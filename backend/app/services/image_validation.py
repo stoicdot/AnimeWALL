@@ -6,7 +6,7 @@ import warnings
 from dataclasses import dataclass
 from io import BytesIO
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 
 MAX_FILE_SIZE = 15 * 1024 * 1024  # 15 MB
@@ -108,3 +108,49 @@ def validate_image(
         size_bytes=size_bytes,
         checksum_sha256=hashlib.sha256(file_bytes).hexdigest(),
     )
+
+
+def make_sanitized_variants(file_bytes: bytes) -> dict[str, tuple[bytes, int, int, str]]:
+    """Re-encode an image into safe WebP display and download variants.
+
+    All variants have EXIF and other source metadata removed. ``original``
+    retains the source pixel dimensions; the other variants are downscaled
+    without cropping. The returned tuple is (bytes, width, height, MIME type).
+    """
+    try:
+        with Image.open(BytesIO(file_bytes)) as opened:
+            if getattr(opened, "n_frames", 1) > 1:
+                raise ImageValidationError("Animated images are not supported.")
+            source = ImageOps.exif_transpose(opened)
+            source.load()
+            if source.mode not in ("RGB", "RGBA"):
+                source = source.convert("RGBA" if "transparency" in source.info else "RGB")
+            else:
+                source = source.copy()
+
+            def encode(max_size: tuple[int, int] | None) -> tuple[bytes, int, int, str]:
+                image = source.copy()
+                if max_size is not None:
+                    image.thumbnail(max_size, Image.Resampling.LANCZOS)
+                width, height = image.size
+                output = BytesIO()
+                image.save(output, format="WEBP", quality=94 if max_size is None else 88, method=6)
+                return output.getvalue(), width, height, "image/webp"
+
+            if source.width >= source.height:
+                mobile_bounds = (1920, 1080)
+            else:
+                mobile_bounds = (1080, 1920)
+
+            return {
+                "original": encode(None),
+                "2k": encode((2560, 2560)),
+                "1080p": encode((1920, 1920)),
+                "mobile": encode(mobile_bounds),
+                "preview": encode((1920, 1920)),
+                "thumbnail": encode((640, 640)),
+            }
+    except ImageValidationError:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise ImageValidationError("Uploaded image could not be safely re-encoded.") from exc
