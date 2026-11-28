@@ -482,9 +482,9 @@
               <div class="custom-select-wrap">
                 <select id="filter-orientation-select" class="filter-select" aria-label="Filter by Orientation">
                   <option value="All">All Orientations</option>
-                  <option value="Landscape">Landscape (16:9)</option>
-                  <option value="Portrait">Portrait (Mobile)</option>
-                  <option value="Ultrawide">Ultrawide (21:9)</option>
+                  <option value="landscape">Landscape (16:9)</option>
+                  <option value="portrait">Portrait (Mobile)</option>
+                  <option value="ultrawide">Ultrawide (21:9)</option>
                 </select>
                 <span class="select-arrow">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
@@ -497,6 +497,7 @@
               <select id="filter-sort-select" class="filter-select" aria-label="Sort Wallpapers">
                 <option value="popular">Sort: Popular This Week</option>
                 <option value="latest">Sort: Latest Uploads</option>
+                <option value="trending">Sort: Trending Now</option>
                 <option value="likes">Sort: Most Liked</option>
                 <option value="downloads">Sort: Most Downloaded</option>
               </select>
@@ -511,7 +512,7 @@
             <div class="active-tags-list" id="active-tags-list">
               <!-- Active filter tag pills inserted here -->
             </div>
-            <div style="display:flex; align-items:center; gap:1rem;">
+            <div class="active-filters-summary">
               <span id="active-results-counter" style="color:var(--text-secondary); font-size:0.8125rem;">Showing wallpapers</span>
               <button class="clear-all-btn" id="clear-all-filters-btn">Clear All Filters</button>
             </div>
@@ -519,8 +520,16 @@
         </div>
 
         <!-- Explore Masonry Gallery -->
-        <div class="masonry-gallery" id="explore-masonry-gallery" style="margin-top: 1.5rem; margin-bottom: 5rem;">
+        <div class="masonry-gallery" id="explore-masonry-gallery" style="margin-top: 1.5rem; margin-bottom: 2.5rem;">
           <!-- Wallpapers rendered dynamically -->
+        </div>
+
+        <!-- Pagination / Load More Container -->
+        <div class="explore-pagination-wrap" id="explore-pagination-wrap" style="display:none;">
+          <button type="button" class="btn-secondary load-more-btn" id="explore-load-more-btn">
+            <span class="load-more-text">Load More Wallpapers</span>
+            <span class="load-more-spinner" style="display:none;" aria-hidden="true"></span>
+          </button>
         </div>
 
         <!-- Empty State Container -->
@@ -580,6 +589,55 @@
 
         <!-- Full Collections Showcase Grid -->
         <div class="collections-grid" id="full-collections-grid" style="grid-template-columns: repeat(2, 1fr); gap: 2.5rem;">
+          <!-- Dynamically populated -->
+        </div>
+      </div>
+    </div>
+
+    <!-- ========================================== -->
+    <!-- VIEW: COLLECTION DETAIL                    -->
+    <!-- ========================================== -->
+    <div id="collection-detail-view" class="view-section">
+      <div class="container section-pad">
+        <div class="collection-detail-nav">
+          <button type="button" class="filter-pill" id="collection-back-btn">
+            <i data-lucide="arrow-left" style="width:16px; height:16px;"></i> Back to Collections
+          </button>
+          <span class="collection-detail-breadcrumb" id="collection-detail-breadcrumb">特集 / Collection</span>
+        </div>
+
+        <div id="collection-detail-hero" class="collection-detail-hero">
+          <div id="collection-detail-cover-wrap" class="collection-detail-cover">
+            <img id="collection-detail-cover-img" src="" alt="" hidden>
+            <div id="collection-detail-cover-fallback" class="collection-detail-cover-fallback">
+              <span id="collection-detail-kanji-stamp" class="collection-detail-kanji-stamp">特集</span>
+            </div>
+            <span id="collection-detail-demo-badge" class="demo-preview-badge" hidden>Demo Preview</span>
+          </div>
+
+          <div class="collection-detail-meta">
+            <div class="section-label-group">
+              <span class="section-label" id="collection-detail-kanji-label">特集 — COLLECTION</span>
+              <span class="collection-count-badge" id="collection-detail-count">0 Artworks</span>
+            </div>
+            <h1 class="collection-detail-title" id="collection-detail-title">Loading Collection...</h1>
+            <p class="collection-detail-subtitle" id="collection-detail-subtitle"></p>
+            <p class="collection-detail-desc" id="collection-detail-desc"></p>
+
+            <div class="collection-curator-note" id="collection-detail-note-box" hidden>
+              <span class="collection-curator-note-label">Curator Note</span>
+              <p id="collection-detail-note"></p>
+            </div>
+
+            <div class="demo-preview-notice" id="collection-detail-demo-notice" hidden>
+              Visual Preview Collection — Demo Assets. Live archive collections appear first and support backend download, favorite, and view tracking.
+            </div>
+          </div>
+        </div>
+
+        <div id="collection-detail-state"></div>
+
+        <div class="masonry-gallery" id="collection-detail-gallery">
           <!-- Dynamically populated -->
         </div>
       </div>
@@ -898,7 +956,9 @@
 
       <!-- Modal Body Scroll Area -->
       <div class="modal-body-scroll">
-        <div class="modal-detail-grid">
+        <div id="modal-state-panel" class="modal-state-panel" hidden></div>
+
+        <div class="modal-detail-grid" id="modal-detail-grid">
           <!-- Left: High-Res Preview Stage -->
           <div class="modal-preview-stage">
             <img id="modal-preview-img" src="" alt="Wallpaper Preview" class="modal-preview-img">
@@ -964,10 +1024,7 @@
             <div class="modal-actions-box">
               <div class="download-options-group">
                 <select id="modal-download-res-select" class="res-picker-select" aria-label="Select Download Resolution">
-                  <option value="original">Master 4K Ultra HD</option>
-                  <option value="2k">2K QHD (2560 x 1440)</option>
-                  <option value="1080p">Full HD (1920 x 1080)</option>
-                  <option value="mobile">Mobile Crop (9:16)</option>
+                  <!-- Populated dynamically from wallpaper assets -->
                 </select>
                 <button class="download-main-btn" id="modal-download-btn" onclick="window.AnimeApp.triggerWallpaperDownload();">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:18px;height:18px;">

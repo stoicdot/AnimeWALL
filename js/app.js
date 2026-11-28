@@ -47,8 +47,31 @@
     },
     heroWallpaperSet: false,
     heroFromFeatured: false,
-    exploreCategoryMode: false,
-    exploreRequestSeq: 0
+    // Phase 3 Explore Live API State
+    explorePage: 1,
+    explorePageSize: 12,
+    exploreHasNext: false,
+    exploreTotal: 0,
+    exploreLiveItems: [],
+    exploreCollectionSlug: '',
+    exploreLoading: false,
+    exploreLoadingMore: false,
+    exploreViewLoaded: false,
+    exploreLastQueryKey: '',
+    exploreRequestSeq: 0,
+    exploreSearchTimer: null,
+    lastExecutedSearch: '',
+    liveFilterOptions: null,
+    filterOptionsPromise: null,
+    filterOptionsLoaded: false,
+    // Phase 4 Collection Detail & Modal Async State
+    currentCollectionSlug: '',
+    collectionDetailSeq: 0,
+    modalRequestSeq: 0,
+    relatedRequestSeq: 0,
+    lastTrackedViewKey: '',
+    modalWallpaperObj: null,
+    lastHashHandled: ''
   };
 
   // DOM Elements Cache
@@ -102,6 +125,7 @@
       explore: document.getElementById('explore-view'),
       categories: document.getElementById('categories-view'),
       collections: document.getElementById('collections-view'),
+      'collection-detail': document.getElementById('collection-detail-view'),
       favorites: document.getElementById('favorites-view'),
       about: document.getElementById('about-view')
     },
@@ -132,10 +156,31 @@
     clearAllFiltersBtn: document.getElementById('clear-all-filters-btn'),
     exploreMasonryGallery: document.getElementById('explore-masonry-gallery'),
     exploreEmptyState: document.getElementById('explore-empty-state'),
+    explorePaginationWrap: document.getElementById('explore-pagination-wrap'),
+    exploreLoadMoreBtn: document.getElementById('explore-load-more-btn'),
 
     // Full Categories & Collections
     fullCategoriesGrid: document.getElementById('full-categories-grid'),
     fullCollectionsGrid: document.getElementById('full-collections-grid'),
+
+    // Collection Detail View
+    collectionBackBtn: document.getElementById('collection-back-btn'),
+    collectionDetailBreadcrumb: document.getElementById('collection-detail-breadcrumb'),
+    collectionDetailHero: document.getElementById('collection-detail-hero'),
+    collectionDetailCoverImg: document.getElementById('collection-detail-cover-img'),
+    collectionDetailCoverFallback: document.getElementById('collection-detail-cover-fallback'),
+    collectionDetailKanjiStamp: document.getElementById('collection-detail-kanji-stamp'),
+    collectionDetailDemoBadge: document.getElementById('collection-detail-demo-badge'),
+    collectionDetailKanjiLabel: document.getElementById('collection-detail-kanji-label'),
+    collectionDetailCount: document.getElementById('collection-detail-count'),
+    collectionDetailTitle: document.getElementById('collection-detail-title'),
+    collectionDetailSubtitle: document.getElementById('collection-detail-subtitle'),
+    collectionDetailDesc: document.getElementById('collection-detail-desc'),
+    collectionDetailNoteBox: document.getElementById('collection-detail-note-box'),
+    collectionDetailNote: document.getElementById('collection-detail-note'),
+    collectionDetailDemoNotice: document.getElementById('collection-detail-demo-notice'),
+    collectionDetailState: document.getElementById('collection-detail-state'),
+    collectionDetailGallery: document.getElementById('collection-detail-gallery'),
 
     // Favorites Page
     favoritesMasonryGallery: document.getElementById('favorites-masonry-gallery'),
@@ -147,6 +192,9 @@
     // Wallpaper Details Modal
     modal: document.getElementById('wallpaper-detail-modal'),
     modalCloseBtn: document.getElementById('modal-close-btn'),
+    modalStatePanel: document.getElementById('modal-state-panel'),
+    modalDetailGrid: document.getElementById('modal-detail-grid'),
+    modalRelatedSection: document.querySelector('#wallpaper-detail-modal .modal-related-section'),
     modalBreadcrumbCategory: document.getElementById('modal-breadcrumb-category'),
     modalBreadcrumbTitle: document.getElementById('modal-breadcrumb-title'),
     modalPreviewImg: document.getElementById('modal-preview-img'),
@@ -184,7 +232,7 @@
     loadStoredPreferences();
     setupDropdownFilters();
     renderCategoryPills();
-    renderAllViews();
+    renderFavoritesView();
     setupEventListeners();
     setupAuthEventListeners();
     if (typeof AnimeWallAuth !== 'undefined' && AnimeWallAuth.getToken()) {
@@ -256,36 +304,174 @@
   }
 
   // ========================================================================
-  // Routing Engine (SPA Hash Router)
+  // Routing Engine (SPA Hash Router + Explore Query Sync)
   // ========================================================================
-  function handleRoute() {
-    const hash = window.location.hash.slice(1) || 'home';
+  const ALLOWED_SORT_MODES = ['popular', 'latest', 'trending', 'likes', 'downloads'];
+  const ALLOWED_ORIENTATIONS = ['landscape', 'portrait', 'ultrawide'];
 
-    if (hash.startsWith('wallpaper/')) {
-      const wallpaperId = hash.replace('wallpaper/', '');
+  function sanitizeSlug(val) {
+    if (typeof val !== 'string') return '';
+    const trimmed = val.trim();
+    return /^[a-zA-Z0-9_-]{1,100}$/.test(trimmed) ? trimmed : '';
+  }
+
+  function applyExploreParamsToState(queryString) {
+    const params = new URLSearchParams(queryString || '');
+
+    const rawCat = params.get('category');
+    const safeCat = rawCat ? sanitizeSlug(rawCat) : 'all';
+    AppState.selectedCategory = safeCat || 'all';
+    AppState.selectedCategoryLabel = AppState.selectedCategory === 'all' ? '' : resolveCategoryDisplayName(AppState.selectedCategory);
+
+    const rawSearch = (params.get('search') || params.get('q') || '').trim().slice(0, 120);
+    AppState.searchQuery = rawSearch;
+    AppState.lastExecutedSearch = rawSearch;
+
+    const rawAnime = (params.get('anime') || '').trim().slice(0, 120);
+    AppState.selectedAnime = (!rawAnime || rawAnime.toLowerCase() === 'all' || rawAnime === 'All Anime') ? 'All Anime' : rawAnime;
+
+    const rawRes = (params.get('resolution') || '').trim().slice(0, 80);
+    AppState.selectedResolution = (!rawRes || rawRes.toLowerCase() === 'all' || rawRes === 'All Resolutions') ? 'All Resolutions' : rawRes;
+
+    const rawOrient = (params.get('orientation') || '').trim().toLowerCase();
+    AppState.selectedOrientation = ALLOWED_ORIENTATIONS.includes(rawOrient) ? rawOrient : 'All';
+
+    const rawSort = (params.get('sort') || '').trim().toLowerCase();
+    AppState.selectedSort = ALLOWED_SORT_MODES.includes(rawSort) ? rawSort : 'popular';
+
+    const rawColl = sanitizeSlug(params.get('collection') || '');
+    AppState.exploreCollectionSlug = rawColl || '';
+
+    syncExploreControlsFromState();
+  }
+
+  function syncExploreControlsFromState() {
+    if (DOM.exploreSearchInput) {
+      DOM.exploreSearchInput.value = AppState.searchQuery;
+    }
+    if (DOM.exploreSearchClear) {
+      DOM.exploreSearchClear.style.display = AppState.searchQuery ? 'flex' : 'none';
+    }
+    if (DOM.filterAnimeSelect) {
+      ensureSelectOption(DOM.filterAnimeSelect, AppState.selectedAnime);
+      DOM.filterAnimeSelect.value = AppState.selectedAnime;
+    }
+    if (DOM.filterResolutionSelect) {
+      ensureSelectOption(DOM.filterResolutionSelect, AppState.selectedResolution);
+      DOM.filterResolutionSelect.value = AppState.selectedResolution;
+    }
+    if (DOM.filterOrientationSelect) {
+      DOM.filterOrientationSelect.value = AppState.selectedOrientation;
+    }
+    if (DOM.filterSortSelect) {
+      DOM.filterSortSelect.value = AppState.selectedSort;
+    }
+  }
+
+  function ensureSelectOption(selectEl, value) {
+    if (!selectEl || !value) return;
+    const exists = Array.from(selectEl.options).some((opt) => opt.value === value);
+    if (!exists) {
+      const opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = value;
+      selectEl.appendChild(opt);
+    }
+  }
+
+  function getExploreTargetHash() {
+    const params = new URLSearchParams();
+    if (AppState.selectedCategory && AppState.selectedCategory !== 'all') {
+      params.set('category', AppState.selectedCategory);
+    }
+    if (AppState.exploreCollectionSlug) {
+      params.set('collection', AppState.exploreCollectionSlug);
+    }
+    if (AppState.searchQuery && AppState.searchQuery.trim()) {
+      params.set('search', AppState.searchQuery.trim().slice(0, 120));
+    }
+    if (AppState.selectedAnime && AppState.selectedAnime !== 'All Anime') {
+      params.set('anime', AppState.selectedAnime);
+    }
+    if (AppState.selectedResolution && AppState.selectedResolution !== 'All Resolutions') {
+      params.set('resolution', AppState.selectedResolution);
+    }
+    if (AppState.selectedOrientation && AppState.selectedOrientation !== 'All') {
+      params.set('orientation', AppState.selectedOrientation);
+    }
+    if (AppState.selectedSort && AppState.selectedSort !== 'popular') {
+      params.set('sort', AppState.selectedSort);
+    }
+    const qs = params.toString();
+    return qs ? `#explore?${qs}` : '#explore';
+  }
+
+  function syncExploreUrlHash(options) {
+    if (AppState.currentView !== 'explore') return;
+    const replace = options && options.replace;
+    const targetHash = getExploreTargetHash();
+    if (window.location.hash !== targetHash) {
+      AppState.lastHashHandled = targetHash;
+      if (replace) {
+        history.replaceState(null, '', targetHash);
+      } else {
+        history.pushState(null, '', targetHash);
+      }
+    }
+  }
+
+  function handleRoute() {
+    const rawHash = window.location.hash || '#home';
+    AppState.lastHashHandled = rawHash;
+    const hash = rawHash.slice(1) || 'home';
+    const [routePath, queryString = ''] = hash.split('?');
+
+    if (routePath.startsWith('wallpaper/')) {
+      const wallpaperId = routePath.replace('wallpaper/', '');
+      if (!AppState.homeSectionLoaded.latest) {
+        loadHomepageData();
+      }
       openWallpaperModal(wallpaperId);
       return;
     }
 
-    if (hash.startsWith('category/')) {
-      const catId = hash.replace('category/', '');
+    if (routePath.startsWith('category/')) {
+      const catId = routePath.replace('category/', '');
       quickFilterCategory(catId);
       return;
     }
 
-    if (hash.startsWith('collection/')) {
-      const collId = hash.replace('collection/', '');
-      quickFilterCollection(collId);
+    if (routePath.startsWith('collection/')) {
+      const collSlug = sanitizeSlug(routePath.replace('collection/', ''));
+      if (!collSlug) {
+        switchView('collections');
+        return;
+      }
+      openCollectionDetail(collSlug, { fromRoute: true });
+      return;
+    }
+
+    if (routePath === 'explore') {
+      applyExploreParamsToState(queryString);
+      switchView('explore');
+      syncExploreUrlHash({ replace: true });
       return;
     }
 
     // Standard view routing
     const validViews = ['home', 'explore', 'categories', 'collections', 'favorites', 'about'];
-    const targetView = validViews.includes(hash) ? hash : 'home';
+    const targetView = validViews.includes(routePath) ? routePath : 'home';
     switchView(targetView);
   }
 
-  function switchView(viewName) {
+  function onRouteChange() {
+    const currentHash = window.location.hash || '#home';
+    if (currentHash === AppState.lastHashHandled) return;
+    handleRoute();
+  }
+
+  function switchView(viewName, options) {
+    const skipExploreFetch = options && options.skipExploreFetch;
     AppState.currentView = viewName;
 
     // Toggle active view sections
@@ -300,9 +486,10 @@
     });
 
     // Update active navbar indicator
+    const navTarget = viewName === 'collection-detail' ? 'collections' : viewName;
     DOM.navLinks.forEach((link) => {
       const linkView = link.getAttribute('data-view');
-      if (linkView === viewName) {
+      if (linkView === navTarget) {
         link.classList.add('active');
       } else {
         link.classList.remove('active');
@@ -318,8 +505,17 @@
     // Lazy-ensure view data without duplicate API calls
     if (viewName === 'home') {
       loadHomepageData();
+    } else if (viewName === 'explore') {
+      loadCategoriesData();
+      loadExploreFilterOptions();
+      renderCategoryPills();
+      if (!skipExploreFetch) {
+        fetchExploreWallpapers({ page: 1, append: false });
+      }
     } else if (viewName === 'categories') {
       loadCategoriesData();
+    } else if (viewName === 'collections') {
+      loadHomeCollections();
     } else if (viewName === 'favorites') {
       renderFavoritesView();
     }
@@ -354,11 +550,12 @@
     const canonicalId = raw.public_id || raw.id;
     if (!canonicalId) return null;
 
-    const firstAsset = Array.isArray(raw.assets) && raw.assets.length > 0 ? raw.assets[0] : null;
+    const assetList = Array.isArray(raw.assets) ? raw.assets : [];
+    const primaryAsset = assetList.find((a) => a && a.variant === 'original') || (assetList.length > 0 ? assetList[0] : null);
     const format = isDemo
       ? 'Visual Preview Only'
-      : (raw.format || (firstAsset && firstAsset.content_type ? firstAsset.content_type.split('/').pop().toUpperCase() : 'WEBP'));
-    const sizeBytes = firstAsset && typeof firstAsset.size_bytes === 'number' ? firstAsset.size_bytes : null;
+      : (raw.format || (primaryAsset && primaryAsset.content_type ? primaryAsset.content_type.split('/').pop().toUpperCase() : 'WEBP'));
+    const sizeBytes = primaryAsset && typeof primaryAsset.size_bytes === 'number' ? primaryAsset.size_bytes : null;
     const fileSize = isDemo ? '' : (raw.fileSize || (sizeBytes !== null ? formatBytes(sizeBytes) : ''));
 
     const normalized = {
@@ -954,7 +1151,7 @@
     const card = document.createElement('div');
     card.className = `collection-card${isDemo ? ' is-demo-preview' : ''}`;
     card.addEventListener('click', function () {
-      quickFilterCollection(slug);
+      openCollectionDetail(slug);
     });
 
     const media = document.createElement('div');
@@ -1357,10 +1554,6 @@
           renderCategoryPills();
         }
 
-        if (!AppState.exploreCategoryMode && AppState.currentView === 'explore') {
-          renderExploreGallery();
-        }
-
         if (!DOM.homeLatestGallery) return;
         if (displayItems.length === 0) {
           applyHeroFallback('AnimeWall — Archive Awaiting First Uploads');
@@ -1400,7 +1593,7 @@
   }
 
   // ========================================================================
-  // Full Collections Page (Phase 4 replaces with API list + detail view)
+  // Full Collections Page & Dedicated Collection Detail View (Phase 4)
   // ========================================================================
 
   function renderFullCollections(collectionsList) {
@@ -1420,19 +1613,270 @@
     DOM.fullCollectionsGrid.appendChild(frag);
   }
 
-  // ========================================================================
-  // Explore Page Filtering & Masonry Engine
-  // ========================================================================
-  function setupDropdownFilters() {
-    // Anime Dropdown
-    DOM.filterAnimeSelect.innerHTML = ANIME_TITLES.map(title => `
-      <option value="${title}">${title}</option>
-    `).join('');
+  function findDemoCollectionBySlug(slug) {
+    if (!SHOW_DEMO_SHOWCASE || typeof COLLECTIONS_DATA === 'undefined' || !Array.isArray(COLLECTIONS_DATA)) {
+      return null;
+    }
+    const target = String(slug || '').toLowerCase();
+    return COLLECTIONS_DATA.find((c) => (c.slug || c.id || '').toLowerCase() === target) || null;
+  }
 
-    // Resolution Dropdown
-    DOM.filterResolutionSelect.innerHTML = RESOLUTIONS.map(res => `
-      <option value="${res}">${res}</option>
-    `).join('');
+  function renderCollectionDetail(coll, options) {
+    const isDemo = !!(options && options.isDemo);
+    const title = (coll && coll.title) || 'Untitled Collection';
+    const kanji = (coll && coll.kanji) || '特集';
+    const subtitle = (coll && coll.subtitle) || '';
+    const description = (coll && coll.description) || '';
+    const curatorNote = !isDemo && coll && coll.curator_note ? coll.curator_note : '';
+
+    const wallpapers = isDemo
+      ? getDemoWallpapers((w) => Array.isArray(coll.wallpaperIds) && coll.wallpaperIds.includes(w.id))
+      : normalizeWallpapersList(coll && coll.wallpapers);
+
+    const firstLiveCover = wallpapers.length > 0 ? (wallpapers[0].thumb || wallpapers[0].image) : '';
+    const coverUrl = (coll && (coll.cover_url || coll.cover)) || firstLiveCover || '';
+    const count = isDemo
+      ? wallpapers.length
+      : (typeof coll.wallpaper_count === 'number' ? coll.wallpaper_count : wallpapers.length);
+
+    if (DOM.collectionDetailHero) DOM.collectionDetailHero.hidden = false;
+    if (DOM.collectionDetailState) DOM.collectionDetailState.textContent = '';
+
+    if (DOM.collectionDetailBreadcrumb) {
+      DOM.collectionDetailBreadcrumb.textContent = `${kanji} / ${title}`;
+    }
+    if (DOM.collectionDetailKanjiLabel) {
+      DOM.collectionDetailKanjiLabel.textContent = `${kanji} — ${isDemo ? 'DEMO COLLECTION' : 'CURATED COLLECTION'}`;
+    }
+    if (DOM.collectionDetailKanjiStamp) {
+      DOM.collectionDetailKanjiStamp.textContent = kanji;
+    }
+    if (DOM.collectionDetailDemoBadge) {
+      DOM.collectionDetailDemoBadge.hidden = !isDemo;
+    }
+    if (DOM.collectionDetailDemoNotice) {
+      DOM.collectionDetailDemoNotice.hidden = !isDemo;
+    }
+
+    if (DOM.collectionDetailCoverImg && DOM.collectionDetailCoverFallback) {
+      if (isSafeUrl(coverUrl)) {
+        DOM.collectionDetailCoverImg.src = coverUrl;
+        DOM.collectionDetailCoverImg.alt = isDemo ? `${title} (Demo Preview)` : title;
+        DOM.collectionDetailCoverImg.hidden = false;
+        DOM.collectionDetailCoverFallback.hidden = true;
+        DOM.collectionDetailCoverImg.onerror = function () {
+          DOM.collectionDetailCoverImg.hidden = true;
+          DOM.collectionDetailCoverFallback.hidden = false;
+        };
+      } else {
+        DOM.collectionDetailCoverImg.removeAttribute('src');
+        DOM.collectionDetailCoverImg.hidden = true;
+        DOM.collectionDetailCoverFallback.hidden = false;
+      }
+    }
+
+    if (DOM.collectionDetailCount) {
+      DOM.collectionDetailCount.textContent = isDemo
+        ? `${count} Demo Preview${count === 1 ? '' : 's'}`
+        : `${count} Artwork${count === 1 ? '' : 's'}`;
+    }
+    if (DOM.collectionDetailTitle) {
+      DOM.collectionDetailTitle.textContent = title;
+    }
+    if (DOM.collectionDetailSubtitle) {
+      DOM.collectionDetailSubtitle.textContent = subtitle;
+      DOM.collectionDetailSubtitle.hidden = !subtitle;
+    }
+    if (DOM.collectionDetailDesc) {
+      DOM.collectionDetailDesc.textContent = description;
+      DOM.collectionDetailDesc.hidden = !description;
+    }
+    if (DOM.collectionDetailNoteBox && DOM.collectionDetailNote) {
+      if (curatorNote) {
+        DOM.collectionDetailNote.textContent = curatorNote;
+        DOM.collectionDetailNoteBox.hidden = false;
+      } else {
+        DOM.collectionDetailNote.textContent = '';
+        DOM.collectionDetailNoteBox.hidden = true;
+      }
+    }
+
+    if (!DOM.collectionDetailGallery) return;
+    DOM.collectionDetailGallery.textContent = '';
+
+    if (wallpapers.length === 0) {
+      renderSectionEmpty(DOM.collectionDetailState, {
+        kanji: '空',
+        title: 'No Wallpapers in This Collection Yet',
+        message: 'Artworks curated into this collection will appear here once added.'
+      });
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    wallpapers.forEach((w) => frag.appendChild(createWallpaperCardElement(w)));
+    DOM.collectionDetailGallery.appendChild(frag);
+  }
+
+  async function openCollectionDetail(collSlug, options) {
+    const slug = sanitizeSlug(String(collSlug || ''));
+    if (!slug) {
+      switchView('collections');
+      return;
+    }
+
+    const reqSeq = ++AppState.collectionDetailSeq;
+    AppState.currentCollectionSlug = slug;
+    switchView('collection-detail');
+
+    const targetHash = `#collection/${slug}`;
+    if (!options || !options.fromRoute) {
+      if (window.location.hash !== targetHash) {
+        AppState.lastHashHandled = targetHash;
+        history.pushState(null, '', targetHash);
+      }
+    } else {
+      AppState.lastHashHandled = targetHash;
+    }
+
+    const knownLiveMatch = Array.isArray(AppState.liveCollections)
+      ? AppState.liveCollections.find((c) => (c.slug || c.id || '').toLowerCase() === slug.toLowerCase())
+      : null;
+    const demoMatch = !knownLiveMatch ? findDemoCollectionBySlug(slug) : null;
+
+    if (demoMatch) {
+      renderCollectionDetail(demoMatch, { isDemo: true });
+      return;
+    }
+
+    // Show progressive loading state while fetching live collection details
+    if (DOM.collectionDetailHero) DOM.collectionDetailHero.hidden = false;
+    if (DOM.collectionDetailBreadcrumb) DOM.collectionDetailBreadcrumb.textContent = '集 / Loading...';
+    if (DOM.collectionDetailTitle) DOM.collectionDetailTitle.textContent = 'Loading Collection...';
+    if (DOM.collectionDetailSubtitle) {
+      DOM.collectionDetailSubtitle.textContent = '';
+      DOM.collectionDetailSubtitle.hidden = true;
+    }
+    if (DOM.collectionDetailDesc) {
+      DOM.collectionDetailDesc.textContent = '';
+      DOM.collectionDetailDesc.hidden = true;
+    }
+    if (DOM.collectionDetailCount) DOM.collectionDetailCount.textContent = '...';
+    if (DOM.collectionDetailNoteBox) DOM.collectionDetailNoteBox.hidden = true;
+    if (DOM.collectionDetailDemoBadge) DOM.collectionDetailDemoBadge.hidden = true;
+    if (DOM.collectionDetailDemoNotice) DOM.collectionDetailDemoNotice.hidden = true;
+    if (DOM.collectionDetailCoverImg) DOM.collectionDetailCoverImg.hidden = true;
+    if (DOM.collectionDetailCoverFallback) DOM.collectionDetailCoverFallback.hidden = false;
+    if (DOM.collectionDetailState) DOM.collectionDetailState.textContent = '';
+    renderSectionSkeletons(DOM.collectionDetailGallery, 'masonry', 4);
+
+    try {
+      const collData = await AnimeWallAPI.collections.get(slug);
+      if (reqSeq !== AppState.collectionDetailSeq || AppState.currentView !== 'collection-detail') return;
+      renderCollectionDetail(collData, { isDemo: false });
+    } catch (err) {
+      if (reqSeq !== AppState.collectionDetailSeq || AppState.currentView !== 'collection-detail') return;
+      if (DOM.collectionDetailHero) DOM.collectionDetailHero.hidden = true;
+      if (DOM.collectionDetailGallery) DOM.collectionDetailGallery.textContent = '';
+      if (DOM.collectionDetailBreadcrumb) DOM.collectionDetailBreadcrumb.textContent = '特集 / Unavailable';
+
+      if (err && err.status === 404) {
+        renderSectionEmpty(DOM.collectionDetailState, {
+          kanji: '無',
+          title: 'Collection Not Found',
+          message: `We could not find a curated collection matching "${slug}".`,
+          actionLabel: 'Back to Collections',
+          onAction: function () {
+            AppState.lastHashHandled = '#collections';
+            history.pushState(null, '', '#collections');
+            switchView('collections');
+          }
+        });
+      } else {
+        renderSectionError(DOM.collectionDetailState, {
+          title: 'Could Not Load Collection',
+          message: (err && err.message) || 'Failed to load curated collection from the server.',
+          onRetry: function () { openCollectionDetail(slug, { fromRoute: true }); }
+        });
+      }
+    }
+  }
+
+  // ========================================================================
+  // Explore Page: Server-Side Search, Filters, Sort, Pagination & URL Sync
+  // ========================================================================
+  function setupDropdownFilters(filterData) {
+    const animeList = filterData && Array.isArray(filterData.anime) ? filterData.anime : [];
+    const resList = filterData && Array.isArray(filterData.resolutions) ? filterData.resolutions : [];
+
+    if (DOM.filterAnimeSelect) {
+      DOM.filterAnimeSelect.textContent = '';
+      const defaultOpt = document.createElement('option');
+      defaultOpt.value = 'All Anime';
+      defaultOpt.textContent = 'All Anime';
+      DOM.filterAnimeSelect.appendChild(defaultOpt);
+
+      animeList.forEach((title) => {
+        if (!title) return;
+        const opt = document.createElement('option');
+        opt.value = title;
+        opt.textContent = title;
+        DOM.filterAnimeSelect.appendChild(opt);
+      });
+
+      if (AppState.selectedAnime && AppState.selectedAnime !== 'All Anime') {
+        ensureSelectOption(DOM.filterAnimeSelect, AppState.selectedAnime);
+        DOM.filterAnimeSelect.value = AppState.selectedAnime;
+      } else {
+        DOM.filterAnimeSelect.value = 'All Anime';
+      }
+    }
+
+    if (DOM.filterResolutionSelect) {
+      DOM.filterResolutionSelect.textContent = '';
+      const defaultOpt = document.createElement('option');
+      defaultOpt.value = 'All Resolutions';
+      defaultOpt.textContent = 'All Resolutions';
+      DOM.filterResolutionSelect.appendChild(defaultOpt);
+
+      resList.forEach((resLabel) => {
+        if (!resLabel) return;
+        const opt = document.createElement('option');
+        opt.value = resLabel;
+        opt.textContent = resLabel;
+        DOM.filterResolutionSelect.appendChild(opt);
+      });
+
+      if (AppState.selectedResolution && AppState.selectedResolution !== 'All Resolutions') {
+        ensureSelectOption(DOM.filterResolutionSelect, AppState.selectedResolution);
+        DOM.filterResolutionSelect.value = AppState.selectedResolution;
+      } else {
+        DOM.filterResolutionSelect.value = 'All Resolutions';
+      }
+    }
+  }
+
+  async function loadExploreFilterOptions(options) {
+    const force = options && options.force;
+    if (AppState.filterOptionsLoaded && !force) return AppState.liveFilterOptions;
+    if (AppState.filterOptionsPromise && !force) return AppState.filterOptionsPromise;
+
+    AppState.filterOptionsPromise = (async function () {
+      try {
+        const data = await AnimeWallAPI.wallpapers.filters();
+        AppState.liveFilterOptions = data || { anime: [], resolutions: [], orientations: [] };
+        AppState.filterOptionsLoaded = true;
+        setupDropdownFilters(AppState.liveFilterOptions);
+        return AppState.liveFilterOptions;
+      } catch (_err) {
+        // Keep safe default dropdown options when filters endpoint fails
+        return null;
+      } finally {
+        AppState.filterOptionsPromise = null;
+      }
+    })();
+
+    return AppState.filterOptionsPromise;
   }
 
   function renderCategoryPills() {
@@ -1468,9 +1912,10 @@
       btn.addEventListener('click', function () {
         AppState.selectedCategory = slug;
         AppState.selectedCategoryLabel = slug === 'all' ? '' : label;
-        AppState.exploreCategoryMode = true;
+        AppState.exploreCollectionSlug = '';
         renderCategoryPills();
-        loadExploreCategoryWallpapers(slug);
+        syncExploreUrlHash({ replace: false });
+        fetchExploreWallpapers({ page: 1, append: false });
       });
       return btn;
     };
@@ -1492,69 +1937,11 @@
   }
 
   function getFilteredWallpapers() {
+    if (AppState.currentView === 'explore' && AppState.exploreLiveItems.length > 0) {
+      return AppState.exploreLiveItems.slice();
+    }
     const liveList = Array.from(AppState.liveWallpapersMap.values()).filter((w) => w._isLive);
-    let filtered = mergeLiveAndDemoWallpapers(liveList);
-
-    // Search Query Filter
-    if (AppState.searchQuery.trim()) {
-      const q = AppState.searchQuery.toLowerCase().trim();
-      filtered = filtered.filter(w => {
-        const searchFields = [
-          w.title || '',
-          w.category || '',
-          w.description || '',
-          ...(Array.isArray(w.tags) ? w.tags : [])
-        ];
-        if (!w._isDemoPreview) {
-          searchFields.push(w.anime || '', w.artist || '');
-        }
-        return searchFields.some((val) => val.toLowerCase().includes(q));
-      });
-    }
-
-    // Category Filter
-    if (AppState.selectedCategory && AppState.selectedCategory !== 'all') {
-      const catTarget = AppState.selectedCategory.toLowerCase();
-      filtered = filtered.filter(w =>
-        (w.category && w.category.toLowerCase() === catTarget) ||
-        (w.categorySlug && w.categorySlug.toLowerCase() === catTarget)
-      );
-    }
-
-    // Anime Series Filter
-    if (AppState.selectedAnime && AppState.selectedAnime !== 'All Anime') {
-      filtered = filtered.filter(w => !w._isDemoPreview && w.anime === AppState.selectedAnime);
-    }
-
-    // Resolution Filter
-    if (AppState.selectedResolution && AppState.selectedResolution !== 'All Resolutions') {
-      filtered = filtered.filter(w => w.resolution === AppState.selectedResolution);
-    }
-
-    // Orientation Filter
-    if (AppState.selectedOrientation && AppState.selectedOrientation !== 'All') {
-      filtered = filtered.filter(w => (w.orientation || '').toLowerCase() === AppState.selectedOrientation.toLowerCase());
-    }
-
-    // Sort Logic — keep live DB records ahead of demo previews
-    filtered.sort((a, b) => {
-      if (!!a._isDemoPreview !== !!b._isDemoPreview) {
-        return a._isDemoPreview ? 1 : -1;
-      }
-      switch (AppState.selectedSort) {
-        case 'latest':
-          return (b.latest ? 1 : 0) - (a.latest ? 1 : 0) || b.id.localeCompare(a.id);
-        case 'likes':
-          return (b.likes || 0) - (a.likes || 0);
-        case 'downloads':
-          return (b.downloads || 0) - (a.downloads || 0);
-        case 'popular':
-        default:
-          return (a.rank || 999) - (b.rank || 999);
-      }
-    });
-
-    return filtered;
+    return mergeLiveAndDemoWallpapers(liveList);
   }
 
   function resolveCategoryDisplayName(slug) {
@@ -1570,40 +1957,156 @@
     return slug;
   }
 
-  async function loadExploreCategoryWallpapers(categorySlug) {
-    if (!DOM.exploreMasonryGallery) return;
-    const seq = ++AppState.exploreRequestSeq;
-    const targetSlug = categorySlug || 'all';
+  function buildExploreApiParams(pageNum) {
+    const params = {
+      page: pageNum || 1,
+      page_size: AppState.explorePageSize,
+      sort: ALLOWED_SORT_MODES.includes(AppState.selectedSort) ? AppState.selectedSort : 'popular'
+    };
 
-    if (DOM.exploreEmptyState) DOM.exploreEmptyState.style.display = 'none';
-    renderSectionSkeletons(DOM.exploreMasonryGallery, 'masonry', 6);
-    updateActiveFilterBadges(0, { total: 0, demoCount: 0 });
+    if (AppState.selectedCategory && AppState.selectedCategory !== 'all') {
+      params.category = AppState.selectedCategory;
+    }
+    if (AppState.exploreCollectionSlug) {
+      params.collection = AppState.exploreCollectionSlug;
+    }
+    if (AppState.searchQuery && AppState.searchQuery.trim()) {
+      params.search = AppState.searchQuery.trim().slice(0, 120);
+    }
+    if (AppState.selectedAnime && AppState.selectedAnime !== 'All Anime') {
+      params.anime = AppState.selectedAnime;
+    }
+    if (AppState.selectedResolution && AppState.selectedResolution !== 'All Resolutions') {
+      params.resolution = AppState.selectedResolution;
+    }
+    if (AppState.selectedOrientation && AppState.selectedOrientation !== 'All') {
+      const orientLower = AppState.selectedOrientation.toLowerCase();
+      if (ALLOWED_ORIENTATIONS.includes(orientLower)) {
+        params.orientation = orientLower;
+      }
+    }
+    return params;
+  }
+
+  function canAppendExploreDemoPreviews() {
+    return (
+      SHOW_DEMO_SHOWCASE &&
+      !AppState.exploreHasNext &&
+      !AppState.exploreCollectionSlug &&
+      !(AppState.searchQuery && AppState.searchQuery.trim()) &&
+      AppState.selectedAnime === 'All Anime' &&
+      AppState.selectedResolution === 'All Resolutions' &&
+      AppState.selectedOrientation === 'All'
+    );
+  }
+
+  function getExploreDemoBackfill(liveItems) {
+    if (!canAppendExploreDemoPreviews()) return [];
+    const targetSlug = AppState.selectedCategory || 'all';
+    const catName = resolveCategoryDisplayName(targetSlug);
+    const merged = mergeLiveAndDemoWallpapers(
+      liveItems,
+      (w) => targetSlug === 'all' ||
+        (w.category && w.category.toLowerCase() === catName.toLowerCase()) ||
+        (w.category && w.category.toLowerCase() === targetSlug.toLowerCase())
+    );
+    return merged.slice(liveItems.length);
+  }
+
+  function updateExplorePaginationUI(loadingMore) {
+    if (!DOM.explorePaginationWrap || !DOM.exploreLoadMoreBtn) return;
+    if (!AppState.exploreHasNext) {
+      DOM.explorePaginationWrap.style.display = 'none';
+      DOM.exploreLoadMoreBtn.disabled = false;
+      return;
+    }
+    DOM.explorePaginationWrap.style.display = 'flex';
+    DOM.exploreLoadMoreBtn.disabled = !!loadingMore;
+    const textEl = DOM.exploreLoadMoreBtn.querySelector('.load-more-text');
+    const spinnerEl = DOM.exploreLoadMoreBtn.querySelector('.load-more-spinner');
+    if (textEl) textEl.textContent = loadingMore ? 'Loading More...' : 'Load More Wallpapers';
+    if (spinnerEl) spinnerEl.style.display = loadingMore ? 'inline-block' : 'none';
+  }
+
+  async function fetchExploreWallpapers(options) {
+    if (!DOM.exploreMasonryGallery) return;
+    const pageNum = options && options.page ? options.page : 1;
+    const append = Boolean(options && options.append);
+    const force = Boolean(options && options.force);
+
+    if (append && (AppState.exploreLoadingMore || AppState.exploreLoading || !AppState.exploreHasNext)) {
+      return;
+    }
+
+    const params = buildExploreApiParams(pageNum);
+    const keyParams = Object.assign({}, params);
+    delete keyParams.page;
+    const queryKey = JSON.stringify(keyParams);
+
+    if (!append && !force && queryKey === AppState.exploreLastQueryKey && (AppState.exploreViewLoaded || AppState.exploreLoading)) {
+      return;
+    }
+
+    const seq = ++AppState.exploreRequestSeq;
+
+    if (append) {
+      AppState.exploreLoadingMore = true;
+      updateExplorePaginationUI(true);
+    } else {
+      AppState.exploreLoading = true;
+      AppState.exploreLoadingMore = false;
+      AppState.explorePage = 1;
+      AppState.exploreHasNext = false;
+      AppState.exploreLiveItems = [];
+      AppState.exploreLastQueryKey = queryKey;
+      AppState.lastExecutedSearch = params.search || '';
+      updateExplorePaginationUI(false);
+      if (DOM.exploreEmptyState) DOM.exploreEmptyState.style.display = 'none';
+      renderSectionSkeletons(DOM.exploreMasonryGallery, 'masonry', 6);
+      updateActiveFilterBadges(0, { total: 0, demoCount: 0 });
+    }
 
     try {
-      const params = {
-        page_size: 20,
-        sort: AppState.selectedSort || 'popular'
-      };
-      if (targetSlug !== 'all') {
-        params.category = targetSlug;
-      }
       const res = await AnimeWallAPI.wallpapers.list(params);
       if (seq !== AppState.exploreRequestSeq) return;
 
-      const liveItems = normalizeWallpapersList(res && res.data);
-      const liveTotal = typeof res.total === 'number' ? res.total : liveItems.length;
-      const catName = resolveCategoryDisplayName(targetSlug);
-      const displayItems = mergeLiveAndDemoWallpapers(
-        liveItems,
-        (w) => targetSlug === 'all' || (w.category && w.category.toLowerCase() === catName.toLowerCase()) || (w.category && w.category.toLowerCase() === targetSlug.toLowerCase())
-      );
-      const demoCount = displayItems.length - liveItems.length;
+      const incomingLive = normalizeWallpapersList(res && res.data);
+      const existingIds = new Set(AppState.exploreLiveItems.map((w) => w.id));
+      const uniqueIncoming = incomingLive.filter((w) => !existingIds.has(w.id));
 
-      updateActiveFilterBadges(liveItems.length, { total: liveTotal, demoCount: demoCount });
+      if (append) {
+        AppState.exploreLiveItems = AppState.exploreLiveItems.concat(uniqueIncoming);
+      } else {
+        AppState.exploreLiveItems = uniqueIncoming;
+      }
 
+      AppState.explorePage = typeof res.page === 'number' ? res.page : pageNum;
+      AppState.exploreHasNext = Boolean(res.has_next);
+      AppState.exploreTotal = typeof res.total === 'number' ? res.total : AppState.exploreLiveItems.length;
+      AppState.exploreViewLoaded = true;
+
+      const demoItems = getExploreDemoBackfill(AppState.exploreLiveItems);
+      updateActiveFilterBadges(AppState.exploreLiveItems.length, {
+        total: AppState.exploreTotal,
+        demoCount: demoItems.length
+      });
+
+      if (append) {
+        const frag = document.createDocumentFragment();
+        uniqueIncoming.forEach((w) => frag.appendChild(createWallpaperCardElement(w)));
+        if (!AppState.exploreHasNext && demoItems.length > 0) {
+          demoItems.forEach((w) => frag.appendChild(createWallpaperCardElement(w)));
+        }
+        DOM.exploreMasonryGallery.appendChild(frag);
+        updateExplorePaginationUI(false);
+        return;
+      }
+
+      const displayItems = AppState.exploreLiveItems.concat(demoItems);
       if (displayItems.length === 0) {
         DOM.exploreMasonryGallery.textContent = '';
         if (DOM.exploreEmptyState) DOM.exploreEmptyState.style.display = 'flex';
+        updateExplorePaginationUI(false);
         return;
       }
 
@@ -1612,40 +2115,36 @@
       const frag = document.createDocumentFragment();
       displayItems.forEach((w) => frag.appendChild(createWallpaperCardElement(w)));
       DOM.exploreMasonryGallery.appendChild(frag);
+      updateExplorePaginationUI(false);
     } catch (err) {
       if (seq !== AppState.exploreRequestSeq) return;
+      if (append) {
+        updateExplorePaginationUI(false);
+        showToast((err && err.message) || 'Could not load more wallpapers.', 'info');
+        return;
+      }
+
+      AppState.exploreLastQueryKey = '';
+      AppState.exploreViewLoaded = false;
+      updateExplorePaginationUI(false);
       if (DOM.exploreEmptyState) DOM.exploreEmptyState.style.display = 'none';
       renderSectionError(DOM.exploreMasonryGallery, {
-        title: 'Could Not Load Category Wallpapers',
-        message: (err && err.message) || 'Failed to fetch wallpapers for this category.',
-        onRetry: function () { loadExploreCategoryWallpapers(targetSlug); }
+        title: 'Could Not Load Wallpapers',
+        message: (err && err.message) || 'Failed to fetch wallpapers from the server.',
+        onRetry: function () {
+          fetchExploreWallpapers({ page: 1, append: false, force: true });
+        }
       });
+    } finally {
+      if (seq === AppState.exploreRequestSeq) {
+        AppState.exploreLoading = false;
+        AppState.exploreLoadingMore = false;
+      }
     }
   }
 
   function renderExploreGallery() {
-    if (AppState.exploreCategoryMode) {
-      loadExploreCategoryWallpapers(AppState.selectedCategory);
-      return;
-    }
-
-    const filtered = getFilteredWallpapers();
-    const liveShown = filtered.filter((w) => !w._isDemoPreview).length;
-    const demoCount = filtered.length - liveShown;
-    const liveTotal = typeof AppState.liveTotalWallpapers === 'number' ? AppState.liveTotalWallpapers : liveShown;
-    updateActiveFilterBadges(liveShown, { total: liveTotal, demoCount: demoCount });
-
-    if (filtered.length === 0) {
-      DOM.exploreMasonryGallery.textContent = '';
-      DOM.exploreEmptyState.style.display = 'flex';
-      return;
-    }
-
-    DOM.exploreEmptyState.style.display = 'none';
-    DOM.exploreMasonryGallery.textContent = '';
-    const frag = document.createDocumentFragment();
-    filtered.forEach((w) => frag.appendChild(createWallpaperCardElement(w)));
-    DOM.exploreMasonryGallery.appendChild(frag);
+    fetchExploreWallpapers({ page: 1, append: false });
   }
 
   function updateActiveFilterBadges(count, statsInfo) {
@@ -1656,14 +2155,24 @@
         label: `Search: "${AppState.searchQuery.trim()}"`,
         clear: () => {
           AppState.searchQuery = '';
-          DOM.exploreSearchInput.value = '';
-          DOM.exploreSearchClear.style.display = 'none';
+          AppState.lastExecutedSearch = '';
+          if (DOM.exploreSearchInput) DOM.exploreSearchInput.value = '';
+          if (DOM.exploreSearchClear) DOM.exploreSearchClear.style.display = 'none';
+        }
+      });
+    }
+
+    if (AppState.exploreCollectionSlug) {
+      activeFilters.push({
+        label: `Collection: ${AppState.exploreCollectionSlug}`,
+        clear: () => {
+          AppState.exploreCollectionSlug = '';
         }
       });
     }
 
     if (AppState.selectedCategory !== 'all') {
-      const catLabel = AppState.selectedCategoryLabel || AppState.selectedCategory;
+      const catLabel = AppState.selectedCategoryLabel || resolveCategoryDisplayName(AppState.selectedCategory);
       activeFilters.push({
         label: `Category: ${catLabel}`,
         clear: () => {
@@ -1679,7 +2188,7 @@
         label: `Anime: ${AppState.selectedAnime}`,
         clear: () => {
           AppState.selectedAnime = 'All Anime';
-          DOM.filterAnimeSelect.value = 'All Anime';
+          if (DOM.filterAnimeSelect) DOM.filterAnimeSelect.value = 'All Anime';
         }
       });
     }
@@ -1689,7 +2198,7 @@
         label: `Res: ${AppState.selectedResolution.split(' ')[0]}`,
         clear: () => {
           AppState.selectedResolution = 'All Resolutions';
-          DOM.filterResolutionSelect.value = 'All Resolutions';
+          if (DOM.filterResolutionSelect) DOM.filterResolutionSelect.value = 'All Resolutions';
         }
       });
     }
@@ -1699,15 +2208,23 @@
         label: `Orientation: ${AppState.selectedOrientation}`,
         clear: () => {
           AppState.selectedOrientation = 'All';
-          DOM.filterOrientationSelect.value = 'All';
+          if (DOM.filterOrientationSelect) DOM.filterOrientationSelect.value = 'All';
+        }
+      });
+    }
+
+    if (AppState.selectedSort && AppState.selectedSort !== 'popular') {
+      activeFilters.push({
+        label: `Sort: ${AppState.selectedSort}`,
+        clear: () => {
+          AppState.selectedSort = 'popular';
+          if (DOM.filterSortSelect) DOM.filterSortSelect.value = 'popular';
         }
       });
     }
 
     if (activeFilters.length > 0) {
-      const totalCount = statsInfo && typeof statsInfo.total === 'number'
-        ? statsInfo.total
-        : (typeof AppState.liveTotalWallpapers === 'number' ? AppState.liveTotalWallpapers : count);
+      const totalCount = statsInfo && typeof statsInfo.total === 'number' ? statsInfo.total : AppState.exploreTotal;
       const demoCount = statsInfo && typeof statsInfo.demoCount === 'number' ? statsInfo.demoCount : 0;
       const baseText = `Showing ${count} of ${totalCount} live wallpapers`;
       DOM.activeFiltersBar.style.display = 'flex';
@@ -1739,28 +2256,30 @@
   }
 
   function clearFilters() {
+    if (AppState.exploreSearchTimer) {
+      clearTimeout(AppState.exploreSearchTimer);
+      AppState.exploreSearchTimer = null;
+    }
     AppState.searchQuery = '';
+    AppState.lastExecutedSearch = '';
+    AppState.exploreCollectionSlug = '';
     AppState.selectedCategory = 'all';
     AppState.selectedCategoryLabel = '';
     AppState.selectedAnime = 'All Anime';
     AppState.selectedResolution = 'All Resolutions';
     AppState.selectedOrientation = 'All';
     AppState.selectedSort = 'popular';
+    AppState.exploreLastQueryKey = '';
 
-    DOM.exploreSearchInput.value = '';
-    DOM.exploreSearchClear.style.display = 'none';
-    DOM.filterAnimeSelect.value = 'All Anime';
-    DOM.filterResolutionSelect.value = 'All Resolutions';
-    DOM.filterOrientationSelect.value = 'All';
-    DOM.filterSortSelect.value = 'popular';
-
+    syncExploreControlsFromState();
     renderCategoryPills();
-    renderExploreGallery();
+    syncExploreUrlHash({ replace: false });
+    fetchExploreWallpapers({ page: 1, append: false, force: true });
     showToast('Filters cleared', 'info');
   }
 
   function quickFilterCategory(catIdOrName) {
-    const target = String(catIdOrName || 'all').trim();
+    const target = sanitizeSlug(String(catIdOrName || 'all')) || 'all';
     let slug = target;
     let displayName = target;
 
@@ -1782,119 +2301,18 @@
 
     AppState.selectedCategory = slug;
     AppState.selectedCategoryLabel = slug === 'all' ? '' : displayName;
-    AppState.exploreCategoryMode = true;
+    AppState.exploreCollectionSlug = '';
 
-    if (window.location.hash !== '#explore') {
-      history.pushState(null, '', '#explore');
-    }
-    switchView('explore');
+    switchView('explore', { skipExploreFetch: true });
     renderCategoryPills();
-    loadExploreCategoryWallpapers(slug);
+    syncExploreUrlHash({ replace: false });
+    fetchExploreWallpapers({ page: 1, append: false, force: true });
     window.scrollTo({ top: 0, behavior: 'smooth' });
     showToast(slug === 'all' ? 'Showing all wallpapers' : `Showing ${displayName} wallpapers`, 'info');
   }
 
-  async function quickFilterCollection(collIdOrSlug) {
-    const liveMatch = Array.isArray(AppState.liveCollections)
-      ? AppState.liveCollections.find((c) => c.slug === collIdOrSlug || c.id === collIdOrSlug)
-      : null;
-
-    if (liveMatch) {
-      AppState.exploreCategoryMode = false;
-      if (window.location.hash !== '#explore') {
-        history.pushState(null, '', '#explore');
-      }
-      switchView('explore');
-      let collData = liveMatch;
-      if (!Array.isArray(liveMatch.wallpapers)) {
-        try {
-          renderSectionSkeletons(DOM.exploreMasonryGallery, 'masonry', 4);
-          collData = await AnimeWallAPI.collections.get(liveMatch.slug);
-        } catch (err) {
-          renderSectionError(DOM.exploreMasonryGallery, {
-            title: 'Could Not Open Collection',
-            message: (err && err.message) || 'Failed to load collection wallpapers.',
-            onRetry: function () { quickFilterCollection(collIdOrSlug); }
-          });
-          return;
-        }
-      }
-      const collWallpapers = normalizeWallpapersList(collData && collData.wallpapers);
-      DOM.exploreMasonryGallery.textContent = '';
-      if (collWallpapers.length === 0) {
-        if (DOM.exploreEmptyState) DOM.exploreEmptyState.style.display = 'flex';
-      } else {
-        if (DOM.exploreEmptyState) DOM.exploreEmptyState.style.display = 'none';
-        const frag = document.createDocumentFragment();
-        collWallpapers.forEach((w) => frag.appendChild(createWallpaperCardElement(w)));
-        DOM.exploreMasonryGallery.appendChild(frag);
-      }
-      DOM.activeFiltersBar.style.display = 'flex';
-      DOM.activeResultsCounter.textContent = `Collection: ${collData.title} (${collWallpapers.length} wallpaper${collWallpapers.length === 1 ? '' : 's'})`;
-      DOM.activeTagsList.textContent = '';
-      const badge = document.createElement('span');
-      badge.className = 'active-filter-badge';
-      const labelSpan = document.createElement('span');
-      labelSpan.textContent = `Collection: ${collData.title}`;
-      const clearBtn = document.createElement('button');
-      clearBtn.type = 'button';
-      clearBtn.appendChild(createSvgElement('0 0 24 24', [
-        { tag: 'line', attrs: { x1: '18', y1: '6', x2: '6', y2: '18' } },
-        { tag: 'line', attrs: { x1: '6', y1: '6', x2: '18', y2: '18' } }
-      ], { style: 'width:13px;height:13px;' }));
-      clearBtn.addEventListener('click', function () {
-        AppState.exploreCategoryMode = true;
-        clearFilters();
-      });
-      badge.append(labelSpan, clearBtn);
-      DOM.activeTagsList.appendChild(badge);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      showToast(`Opened collection "${collData.title}"`, 'info');
-      return;
-    }
-
-    if (!SHOW_DEMO_SHOWCASE) return;
-    const coll = typeof COLLECTIONS_DATA !== 'undefined' ? COLLECTIONS_DATA.find(c => c.id === collIdOrSlug) : null;
-    if (!coll) return;
-
-    AppState.exploreCategoryMode = false;
-    clearFilters();
-    if (window.location.hash !== '#explore') {
-      history.pushState(null, '', '#explore');
-    }
-    switchView('explore');
-
-    const collWallpapers = getDemoWallpapers(w => Array.isArray(coll.wallpaperIds) && coll.wallpaperIds.includes(w.id));
-    DOM.exploreMasonryGallery.textContent = '';
-    if (collWallpapers.length === 0) {
-      if (DOM.exploreEmptyState) DOM.exploreEmptyState.style.display = 'flex';
-    } else {
-      if (DOM.exploreEmptyState) DOM.exploreEmptyState.style.display = 'none';
-      const frag = document.createDocumentFragment();
-      collWallpapers.forEach((w) => frag.appendChild(createWallpaperCardElement(w)));
-      DOM.exploreMasonryGallery.appendChild(frag);
-    }
-    DOM.activeFiltersBar.style.display = 'flex';
-    DOM.activeResultsCounter.textContent = `Demo Preview Collection: ${coll.title} (${collWallpapers.length} demo previews)`;
-    DOM.activeTagsList.textContent = '';
-    const demoBadge = document.createElement('span');
-    demoBadge.className = 'active-filter-badge';
-    const demoLabel = document.createElement('span');
-    demoLabel.textContent = `Demo Collection: ${coll.title}`;
-    const demoClearBtn = document.createElement('button');
-    demoClearBtn.type = 'button';
-    demoClearBtn.appendChild(createSvgElement('0 0 24 24', [
-      { tag: 'line', attrs: { x1: '18', y1: '6', x2: '6', y2: '18' } },
-      { tag: 'line', attrs: { x1: '6', y1: '6', x2: '18', y2: '18' } }
-    ], { style: 'width:13px;height:13px;' }));
-    demoClearBtn.addEventListener('click', function () {
-      AppState.exploreCategoryMode = true;
-      clearFilters();
-    });
-    demoBadge.append(demoLabel, demoClearBtn);
-    DOM.activeTagsList.appendChild(demoBadge);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    showToast(`Opened demo preview collection "${coll.title}"`, 'info');
+  function quickFilterCollection(collIdOrSlug) {
+    openCollectionDetail(collIdOrSlug);
   }
 
   // ========================================================================
@@ -1991,7 +2409,9 @@
 
     const firstFav = favWallpapers[0];
     if (firstFav && isSafeUrl(firstFav.image)) {
-      downloadFile(firstFav.image, `AnimeWall_Collection_${firstFav.id}.jpg`);
+      downloadFile(firstFav.image, `AnimeWall_Collection_${firstFav.id}.webp`).catch(() => {
+        showToast('Could not download favorite wallpaper.', 'error');
+      });
     }
   }
 
@@ -2007,27 +2427,107 @@
   }
 
   // ========================================================================
-  // Wallpaper Details Modal Controller
+  // Wallpaper Details Modal Controller (Phase 4 Live Integration)
   // ========================================================================
-  async function openWallpaperModal(wallpaperId) {
-    let wallpaper = findWallpaperById(wallpaperId);
-    if (!wallpaper && typeof AnimeWallAPI !== 'undefined') {
-      try {
-        const raw = await AnimeWallAPI.wallpapers.get(wallpaperId);
-        wallpaper = normalizeWallpaper(raw);
-      } catch (_e) {
-        return;
+  const DOWNLOADABLE_VARIANTS = ['original', '2k', '1080p', 'mobile'];
+  const VARIANT_DISPLAY_LABELS = {
+    original: 'Original / Master',
+    '2k': '2K QHD',
+    '1080p': 'Full HD 1080p',
+    mobile: 'Mobile Crop (9:16)'
+  };
+
+  function getAvailableDownloadAssets(wallpaper) {
+    if (!wallpaper || wallpaper._isDemoPreview || !Array.isArray(wallpaper.assets)) {
+      return [];
+    }
+    const byVariant = new Map();
+    wallpaper.assets.forEach((asset) => {
+      if (asset && DOWNLOADABLE_VARIANTS.includes(asset.variant) && !byVariant.has(asset.variant)) {
+        byVariant.set(asset.variant, asset);
+      }
+    });
+    return DOWNLOADABLE_VARIANTS
+      .map((variant) => byVariant.get(variant))
+      .filter(Boolean);
+  }
+
+  function populateModalDownloadOptions(wallpaper, options) {
+    if (!DOM.modalDownloadResSelect || !DOM.modalDownloadBtn) return [];
+    const isDemo = !!(wallpaper && wallpaper._isDemoPreview);
+    const isRefreshing = !!(options && options.isRefreshing);
+    const dlSpan = DOM.modalDownloadBtn.querySelector('span');
+
+    DOM.modalDownloadResSelect.textContent = '';
+
+    if (isDemo) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'Demo Preview Only';
+      DOM.modalDownloadResSelect.appendChild(opt);
+      DOM.modalDownloadResSelect.disabled = true;
+      DOM.modalDownloadBtn.disabled = true;
+      if (dlSpan) dlSpan.textContent = 'Download Unavailable (Demo Preview)';
+      return [];
+    }
+
+    const availableAssets = getAvailableDownloadAssets(wallpaper);
+    if (availableAssets.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = isRefreshing ? 'Checking Available Formats...' : 'No Downloadable Assets';
+      DOM.modalDownloadResSelect.appendChild(opt);
+      DOM.modalDownloadResSelect.disabled = true;
+      DOM.modalDownloadBtn.disabled = true;
+      if (dlSpan) dlSpan.textContent = isRefreshing ? 'Checking Formats...' : 'Download Unavailable';
+      return [];
+    }
+
+    availableAssets.forEach((asset) => {
+      const opt = document.createElement('option');
+      opt.value = asset.variant;
+      const baseLabel = VARIANT_DISPLAY_LABELS[asset.variant] || asset.variant.toUpperCase();
+      const dims = asset.width && asset.height ? `${asset.width}x${asset.height}` : '';
+      const sizeStr = typeof asset.size_bytes === 'number' ? formatBytes(asset.size_bytes) : '';
+      const suffix = [dims, sizeStr].filter(Boolean).join(' • ');
+      opt.textContent = suffix ? `${baseLabel} (${suffix})` : baseLabel;
+      DOM.modalDownloadResSelect.appendChild(opt);
+    });
+
+    const defaultAsset = availableAssets.find((a) => a.variant === 'original') || availableAssets[0];
+    DOM.modalDownloadResSelect.value = defaultAsset.variant;
+    DOM.modalDownloadResSelect.disabled = false;
+    DOM.modalDownloadBtn.disabled = false;
+    if (dlSpan) dlSpan.textContent = 'Download Wallpaper';
+    return availableAssets;
+  }
+
+  function setModalViewMode(mode) {
+    if (DOM.modalDetailGrid) {
+      DOM.modalDetailGrid.hidden = mode !== 'content';
+    }
+    if (DOM.modalRelatedSection) {
+      DOM.modalRelatedSection.hidden = mode !== 'content';
+    }
+    if (DOM.modalStatePanel) {
+      DOM.modalStatePanel.hidden = mode === 'content';
+      if (mode === 'content') {
+        DOM.modalStatePanel.textContent = '';
       }
     }
-    if (!wallpaper) return;
+  }
 
+  function populateModalContent(wallpaper, options) {
+    if (!wallpaper || !DOM.modal) return;
     const isDemo = !!wallpaper._isDemoPreview;
     AppState.currentWallpaperId = wallpaper.id;
+    AppState.modalWallpaperObj = wallpaper;
+
     const activePool = getFilteredWallpapers();
     AppState.activeModalIndex = activePool.findIndex((w) => w.id === wallpaper.id);
 
     // Clean up any previous demo preview badges/notices
-    const stampRow = DOM.modal ? DOM.modal.querySelector('.modal-stamp-row') : null;
+    const stampRow = DOM.modal.querySelector('.modal-stamp-row');
     if (stampRow) {
       stampRow.querySelectorAll('.badge-demo-preview-inline').forEach((el) => el.remove());
       if (isDemo) {
@@ -2037,7 +2537,7 @@
         stampRow.insertBefore(demoPill, DOM.modalKanjiStamp || null);
       }
     }
-    const infoPanel = DOM.modal ? DOM.modal.querySelector('.modal-info-panel') : null;
+    const infoPanel = DOM.modal.querySelector('.modal-info-panel');
     if (infoPanel) {
       infoPanel.querySelectorAll('.modal-demo-notice').forEach((el) => el.remove());
       if (isDemo && DOM.modalDescText && DOM.modalDescText.parentNode) {
@@ -2073,17 +2573,9 @@
       ? 'Visual Preview Only'
       : (wallpaper.fileSize ? `${wallpaper.format} • ${wallpaper.fileSize}` : (wallpaper.format || '—'));
 
-    // Disable backend download/favorite controls for demo previews
-    if (DOM.modalDownloadResSelect) {
-      DOM.modalDownloadResSelect.disabled = isDemo;
-    }
-    if (DOM.modalDownloadBtn) {
-      DOM.modalDownloadBtn.disabled = isDemo;
-      const dlSpan = DOM.modalDownloadBtn.querySelector('span');
-      if (dlSpan) {
-        dlSpan.textContent = isDemo ? 'Download Unavailable (Demo Preview)' : 'Download Wallpaper';
-      }
-    }
+    // Populate resolution variants strictly from live wallpaper.assets
+    populateModalDownloadOptions(wallpaper, options);
+
     if (DOM.modalFavToggleBtn) {
       DOM.modalFavToggleBtn.disabled = isDemo;
     }
@@ -2110,32 +2602,127 @@
 
     // Sync Favorite Button State
     syncModalFavoriteState(wallpaper);
+    setModalViewMode('content');
+  }
 
-    // Related Wallpapers
-    renderModalRelated(wallpaper);
+  async function openWallpaperModal(wallpaperId) {
+    if (!wallpaperId || !DOM.modal) return;
 
-    // Show Modal
+    const reqSeq = ++AppState.modalRequestSeq;
+    const relSeq = ++AppState.relatedRequestSeq;
+
+    // Identify Option A demo entries only when not present as live IDs
+    const cachedCandidate = findWallpaperById(wallpaperId);
+    const isKnownDemo = !!(cachedCandidate && cachedCandidate._isDemoPreview && !AppState.liveWallpapersMap.has(wallpaperId));
+
+    // Show modal and update URL hash immediately
     DOM.modal.classList.add('open');
     DOM.modal.setAttribute('aria-hidden', 'false');
     document.body.style.overflow = 'hidden';
+    const bodyScroll = DOM.modal.querySelector('.modal-body-scroll');
+    if (bodyScroll) bodyScroll.scrollTop = 0;
+    AppState.currentWallpaperId = wallpaperId;
 
-    // Update URL hash without scroll jumps
-    if (window.location.hash !== `#wallpaper/${wallpaper.id}`) {
-      history.pushState(null, '', `#wallpaper/${wallpaper.id}`);
+    const modalHash = `#wallpaper/${wallpaperId}`;
+    if (window.location.hash !== modalHash) {
+      AppState.lastHashHandled = modalHash;
+      history.pushState(null, '', modalHash);
+    }
+
+    // Option A Demo Safeguard: Zero backend calls for demo previews
+    if (isKnownDemo) {
+      AppState.lastTrackedViewKey = '';
+      populateModalContent(cachedCandidate);
+      renderModalRelated(cachedCandidate);
+      return;
+    }
+
+    // Live / Unknown ID: render immediate progressive preview if cached, otherwise loading panel
+    if (cachedCandidate) {
+      populateModalContent(cachedCandidate, { isRefreshing: true });
+    } else {
+      DOM.modalBreadcrumbCategory.textContent = 'Archive';
+      DOM.modalBreadcrumbTitle.textContent = 'Loading...';
+      setModalViewMode('state');
+      renderSectionEmpty(DOM.modalStatePanel, {
+        kanji: '画',
+        title: 'Loading Wallpaper Details...',
+        message: 'Fetching artwork metadata and available download resolutions from the archive.'
+      });
+    }
+    if (DOM.modalRelatedGrid) {
+      renderSectionSkeletons(DOM.modalRelatedGrid, 'masonry', 4);
+    }
+
+    try {
+      const raw = await AnimeWallAPI.wallpapers.get(wallpaperId);
+      if (reqSeq !== AppState.modalRequestSeq || !DOM.modal.classList.contains('open')) return;
+
+      const freshWallpaper = normalizeWallpaper(raw);
+      if (!freshWallpaper) {
+        throw { status: 404, message: 'Wallpaper not found.' };
+      }
+
+      populateModalContent(freshWallpaper, { isRefreshing: false });
+
+      // Fire-and-forget view tracking once per open modal session (never duplicated on retry/re-render)
+      const viewTargetId = freshWallpaper.public_id || freshWallpaper.id;
+      if (viewTargetId && AppState.lastTrackedViewKey !== viewTargetId) {
+        AppState.lastTrackedViewKey = viewTargetId;
+        AnimeWallAPI.wallpapers.recordView(viewTargetId).catch(function () {});
+      }
+
+      // Fetch live related artworks from backend
+      loadModalRelatedLive(viewTargetId, relSeq);
+    } catch (err) {
+      if (reqSeq !== AppState.modalRequestSeq || !DOM.modal.classList.contains('open')) return;
+
+      AppState.modalWallpaperObj = null;
+      setModalViewMode('state');
+
+      if (err && err.status === 404) {
+        DOM.modalBreadcrumbCategory.textContent = 'Archive';
+        DOM.modalBreadcrumbTitle.textContent = 'Not Found';
+        renderSectionEmpty(DOM.modalStatePanel, {
+          kanji: '無',
+          title: 'Wallpaper Not Found',
+          message: `We could not find a wallpaper matching "${wallpaperId}".`,
+          actionLabel: 'Close Modal',
+          onAction: function () { closeModal(true); }
+        });
+      } else {
+        DOM.modalBreadcrumbCategory.textContent = 'Archive';
+        DOM.modalBreadcrumbTitle.textContent = 'Connection Error';
+        renderSectionError(DOM.modalStatePanel, {
+          title: 'Could Not Load Wallpaper Details',
+          message: (err && err.message) || 'Failed to load artwork metadata from the server.',
+          onRetry: function () { openWallpaperModal(wallpaperId); }
+        });
+      }
     }
   }
 
   function closeModal(restoreHash = true) {
     if (!DOM.modal.classList.contains('open')) return;
 
+    AppState.modalRequestSeq++;
+    AppState.relatedRequestSeq++;
     DOM.modal.classList.remove('open');
     DOM.modal.setAttribute('aria-hidden', 'true');
     document.body.style.overflow = '';
     AppState.currentWallpaperId = null;
+    AppState.modalWallpaperObj = null;
+    AppState.lastTrackedViewKey = '';
 
     if (restoreHash) {
-      // Revert hash to current view
-      history.pushState(null, '', `#${AppState.currentView}`);
+      let targetHash = `#${AppState.currentView}`;
+      if (AppState.currentView === 'explore') {
+        targetHash = getExploreTargetHash();
+      } else if (AppState.currentView === 'collection-detail' && AppState.currentCollectionSlug) {
+        targetHash = `#collection/${AppState.currentCollectionSlug}`;
+      }
+      AppState.lastHashHandled = targetHash;
+      history.pushState(null, '', targetHash);
     }
   }
 
@@ -2184,13 +2771,109 @@
     });
   }
 
+  function createModalRelatedCardElement(w) {
+    const isDemo = !!w._isDemoPreview;
+    const card = document.createElement('div');
+    card.className = `wallpaper-card${isDemo ? ' is-demo-preview' : ''}`;
+    card.style.marginBottom = '0';
+    card.addEventListener('click', function () { openWallpaperModal(w.id); });
+
+    const wrap = document.createElement('div');
+    wrap.className = 'wallpaper-media-wrap';
+    wrap.style.aspectRatio = '16/10';
+    const imgUrl = w.thumb || w.image;
+    if (isSafeUrl(imgUrl)) {
+      const img = document.createElement('img');
+      img.src = imgUrl;
+      img.alt = isDemo ? `${w.title} (Demo Preview)` : w.title;
+      img.className = 'wallpaper-img';
+      img.loading = 'lazy';
+      img.addEventListener('error', function () {
+        if (img.parentNode) img.replaceWith(createMediaFallbackNode('絵'));
+      }, { once: true });
+      wrap.appendChild(img);
+    } else {
+      wrap.appendChild(createMediaFallbackNode('絵'));
+    }
+
+    if (isDemo) {
+      const demoBadge = document.createElement('div');
+      demoBadge.className = 'card-floating-badge badge-demo-preview';
+      demoBadge.textContent = 'Demo Preview';
+      wrap.appendChild(demoBadge);
+    }
+
+    const info = document.createElement('div');
+    info.className = 'wallpaper-info';
+    info.style.padding = '0.75rem 1rem';
+    const titleEl = document.createElement('h4');
+    titleEl.className = 'wallpaper-title';
+    titleEl.style.fontSize = '0.875rem';
+    titleEl.textContent = w.title;
+    const animeEl = document.createElement('span');
+    animeEl.style.fontSize = '0.75rem';
+    animeEl.style.color = 'var(--text-secondary)';
+    animeEl.textContent = isDemo ? 'Demo Visual Preview' : w.anime;
+    info.append(titleEl, animeEl);
+
+    card.append(wrap, info);
+    return card;
+  }
+
+  async function loadModalRelatedLive(publicId, relSeq) {
+    if (!DOM.modalRelatedGrid || !publicId) return;
+    renderSectionSkeletons(DOM.modalRelatedGrid, 'masonry', 4);
+
+    try {
+      const rawRelated = await AnimeWallAPI.wallpapers.related(publicId, 4);
+      if (relSeq !== AppState.relatedRequestSeq || !DOM.modal.classList.contains('open')) return;
+
+      const normalized = normalizeWallpapersList(rawRelated);
+      const seenIds = new Set([publicId]);
+      const related = normalized.filter((w) => {
+        if (!w || seenIds.has(w.id)) return false;
+        seenIds.add(w.id);
+        return true;
+      }).slice(0, 4);
+
+      DOM.modalRelatedGrid.textContent = '';
+      if (related.length === 0) {
+        const emptyWrap = document.createElement('div');
+        emptyWrap.className = 'modal-related-state';
+        renderSectionEmpty(emptyWrap, {
+          kanji: '関',
+          title: 'No Related Artworks Yet',
+          message: 'No related live artworks are in the archive yet.'
+        });
+        DOM.modalRelatedGrid.appendChild(emptyWrap);
+        return;
+      }
+
+      const frag = document.createDocumentFragment();
+      related.forEach((w) => frag.appendChild(createModalRelatedCardElement(w)));
+      DOM.modalRelatedGrid.appendChild(frag);
+    } catch (err) {
+      if (relSeq !== AppState.relatedRequestSeq || !DOM.modal.classList.contains('open')) return;
+      DOM.modalRelatedGrid.textContent = '';
+      const errWrap = document.createElement('div');
+      errWrap.className = 'modal-related-state';
+      renderSectionError(errWrap, {
+        title: 'Could Not Load Related Artworks',
+        message: (err && err.message) || 'Failed to load related wallpapers.',
+        onRetry: function () {
+          loadModalRelatedLive(publicId, ++AppState.relatedRequestSeq);
+        }
+      });
+      DOM.modalRelatedGrid.appendChild(errWrap);
+    }
+  }
+
   function renderModalRelated(currentWallpaper) {
     if (!DOM.modalRelatedGrid) return;
     DOM.modalRelatedGrid.textContent = '';
 
-    const livePool = Array.from(AppState.liveWallpapersMap.values()).filter((w) => w._isLive);
-    const pool = mergeLiveAndDemoWallpapers(livePool);
-
+    // Demo previews strictly relate to other demo previews — zero live/demo cross-pollution or API calls
+    const pool = getDemoWallpapers();
     let related = pool.filter(w => w.id !== currentWallpaper.id && w.category === currentWallpaper.category);
     if (related.length < 4) {
       const remaining = pool.filter(w => w.id !== currentWallpaper.id && !related.includes(w));
@@ -2200,108 +2883,97 @@
 
     if (related.length === 0) {
       const emptyNote = document.createElement('p');
+      emptyNote.className = 'modal-related-state';
       emptyNote.style.fontSize = '0.8125rem';
       emptyNote.style.color = 'var(--text-muted)';
-      emptyNote.textContent = 'More related artworks will appear as the archive grows.';
+      emptyNote.textContent = 'No related preview artworks available.';
       DOM.modalRelatedGrid.appendChild(emptyNote);
       return;
     }
 
     const frag = document.createDocumentFragment();
-    related.forEach((w) => {
-      const isDemo = !!w._isDemoPreview;
-      const card = document.createElement('div');
-      card.className = `wallpaper-card${isDemo ? ' is-demo-preview' : ''}`;
-      card.style.marginBottom = '0';
-      card.addEventListener('click', function () { openWallpaperModal(w.id); });
-
-      const wrap = document.createElement('div');
-      wrap.className = 'wallpaper-media-wrap';
-      wrap.style.aspectRatio = '16/10';
-      const imgUrl = w.thumb || w.image;
-      if (isSafeUrl(imgUrl)) {
-        const img = document.createElement('img');
-        img.src = imgUrl;
-        img.alt = w.title;
-        img.className = 'wallpaper-img';
-        img.loading = 'lazy';
-        wrap.appendChild(img);
-      }
-      if (isDemo) {
-        const demoBadge = document.createElement('div');
-        demoBadge.className = 'card-floating-badge badge-demo-preview';
-        demoBadge.textContent = 'Demo Preview';
-        wrap.appendChild(demoBadge);
-      }
-
-      const info = document.createElement('div');
-      info.className = 'wallpaper-info';
-      info.style.padding = '0.75rem 1rem';
-      const titleEl = document.createElement('h4');
-      titleEl.className = 'wallpaper-title';
-      titleEl.style.fontSize = '0.875rem';
-      titleEl.textContent = w.title;
-      const animeEl = document.createElement('span');
-      animeEl.style.fontSize = '0.75rem';
-      animeEl.style.color = 'var(--text-secondary)';
-      animeEl.textContent = isDemo ? 'Demo Visual Preview' : w.anime;
-      info.append(titleEl, animeEl);
-
-      card.append(wrap, info);
-      frag.appendChild(card);
-    });
+    related.forEach((w) => frag.appendChild(createModalRelatedCardElement(w)));
     DOM.modalRelatedGrid.appendChild(frag);
   }
 
   // ========================================================================
-  // Direct Download Engine
+  // Direct Download Engine (Signed Download Variant Flow)
   // ========================================================================
-  function triggerWallpaperDownload() {
+  function getExtensionFromContentType(contentType) {
+    if (typeof contentType !== 'string') return 'webp';
+    const lower = contentType.toLowerCase();
+    if (lower.includes('png')) return 'png';
+    if (lower.includes('jpeg') || lower.includes('jpg')) return 'jpg';
+    if (lower.includes('webp')) return 'webp';
+    return 'webp';
+  }
+
+  async function triggerWallpaperDownload() {
     if (!AppState.currentWallpaperId) return;
-    const wallpaper = findWallpaperById(AppState.currentWallpaperId);
+    const wallpaper = AppState.modalWallpaperObj || findWallpaperById(AppState.currentWallpaperId);
     if (!wallpaper) return;
     if (wallpaper._isDemoPreview) {
       showToast('Downloads are disabled for demo previews.', 'info');
       return;
     }
 
-    const resChoice = DOM.modalDownloadResSelect.value;
-    const cleanTitle = wallpaper.title.replace(/[^a-zA-Z0-9]/g, '_');
-    const fileName = `AnimeWall_${cleanTitle}_${resChoice}.jpg`;
+    const availableAssets = getAvailableDownloadAssets(wallpaper);
+    if (availableAssets.length === 0) {
+      showToast('No downloadable variants are available for this wallpaper.', 'info');
+      return;
+    }
 
-    showToast(`Downloading "${wallpaper.title}" in ${resChoice.toUpperCase()}...`, 'success');
+    const selectedVariant = DOM.modalDownloadResSelect ? DOM.modalDownloadResSelect.value : '';
+    const chosenAsset = availableAssets.find((a) => a.variant === selectedVariant) || availableAssets[0];
+    const variant = chosenAsset.variant;
+    const publicId = wallpaper.public_id || wallpaper.id;
+    const cleanTitle = (wallpaper.title || 'Wallpaper').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'Wallpaper';
+    const ext = getExtensionFromContentType(chosenAsset.content_type);
+    const fileName = `AnimeWall_${cleanTitle}_${variant}.${ext}`;
 
-    // Trigger genuine image download
-    downloadFile(wallpaper.image, fileName);
+    const dlBtn = DOM.modalDownloadBtn;
+    const dlSpan = dlBtn ? dlBtn.querySelector('span') : null;
+    if (dlBtn) dlBtn.disabled = true;
+    if (dlSpan) dlSpan.textContent = 'Preparing Download...';
+
+    try {
+      const downloadMeta = await AnimeWallAPI.wallpapers.requestDownload(publicId, variant);
+      const signedUrl = downloadMeta && downloadMeta.download_url;
+      if (!isSafeUrl(signedUrl)) {
+        throw new Error('Server did not return a valid download link.');
+      }
+
+      showToast(`Downloading "${wallpaper.title}" (${VARIANT_DISPLAY_LABELS[variant] || variant.toUpperCase()})...`, 'success');
+      await downloadFile(signedUrl, fileName);
+    } catch (err) {
+      showToast((err && err.message) || 'Download failed. Please try again.', 'error');
+    } finally {
+      if (dlBtn && DOM.modal && DOM.modal.classList.contains('open')) {
+        const current = AppState.modalWallpaperObj || findWallpaperById(AppState.currentWallpaperId);
+        const stillLive = current && !current._isDemoPreview && getAvailableDownloadAssets(current).length > 0;
+        dlBtn.disabled = !stillLive;
+        if (dlSpan) dlSpan.textContent = stillLive ? 'Download Wallpaper' : 'Download Unavailable';
+      }
+    }
   }
 
-  function downloadFile(url, fileName) {
-    // Fetch image as blob for direct local download
-    fetch(url)
-      .then(res => res.blob())
-      .then(blob => {
-        const blobUrl = window.URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.style.display = 'none';
-        a.href = blobUrl;
-        a.download = fileName;
-        document.body.appendChild(a);
-        a.click();
-        setTimeout(() => {
-          window.URL.revokeObjectURL(blobUrl);
-          document.body.removeChild(a);
-        }, 300);
-      })
-      .catch(() => {
-        // Fallback standard direct download anchor
-        const a = document.createElement('a');
-        a.target = '_blank';
-        a.href = url;
-        a.download = fileName;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-      });
+  async function downloadFile(url, fileName) {
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error(`Download failed or link expired (HTTP ${res.status}).`);
+    }
+    const blob = await res.blob();
+    const blobUrl = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.style.display = 'none';
+    a.href = blobUrl;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      window.URL.revokeObjectURL(blobUrl);
+      if (a.parentNode) document.body.removeChild(a);
+    }, 300);
   }
 
   // ========================================================================
@@ -2413,8 +3085,9 @@
   // Event Listeners Setup
   // ========================================================================
   function setupEventListeners() {
-    // Hash Routing
-    window.addEventListener('hashchange', handleRoute);
+    // Hash & History Routing (supports Back/Forward for #explore?... filters)
+    window.addEventListener('hashchange', onRouteChange);
+    window.addEventListener('popstate', onRouteChange);
 
     // Mobile Hamburger
     DOM.mobileToggleBtn.addEventListener('click', () => {
@@ -2440,6 +3113,14 @@
       if (e.target === DOM.modal) closeModal(true);
     });
 
+    if (DOM.collectionBackBtn) {
+      DOM.collectionBackBtn.addEventListener('click', () => {
+        AppState.lastHashHandled = '#collections';
+        history.pushState(null, '', '#collections');
+        switchView('collections');
+      });
+    }
+
     // Zoom Toggle Button
     DOM.modalZoomBtn.addEventListener('click', () => {
       if (DOM.modalPreviewImg.src) {
@@ -2447,40 +3128,75 @@
       }
     });
 
-    // Explore Live Search
+    // Explore Server-Side Search (400 ms debounce + trimmed dedup)
     DOM.exploreSearchInput.addEventListener('input', (e) => {
-      AppState.searchQuery = e.target.value;
-      DOM.exploreSearchClear.style.display = AppState.searchQuery ? 'flex' : 'none';
-      renderExploreGallery();
+      const nextVal = e.target.value;
+      const trimmedNext = nextVal.trim();
+      AppState.searchQuery = nextVal;
+      DOM.exploreSearchClear.style.display = nextVal ? 'flex' : 'none';
+
+      if (AppState.exploreSearchTimer) {
+        clearTimeout(AppState.exploreSearchTimer);
+        AppState.exploreSearchTimer = null;
+      }
+
+      if (trimmedNext === AppState.lastExecutedSearch) {
+        return;
+      }
+
+      AppState.exploreSearchTimer = setTimeout(() => {
+        AppState.exploreSearchTimer = null;
+        syncExploreUrlHash({ replace: false });
+        fetchExploreWallpapers({ page: 1, append: false });
+      }, 400);
     });
 
     DOM.exploreSearchClear.addEventListener('click', () => {
+      if (AppState.exploreSearchTimer) {
+        clearTimeout(AppState.exploreSearchTimer);
+        AppState.exploreSearchTimer = null;
+      }
+      const hadSearch = AppState.lastExecutedSearch !== '';
       AppState.searchQuery = '';
+      AppState.lastExecutedSearch = '';
       DOM.exploreSearchInput.value = '';
       DOM.exploreSearchClear.style.display = 'none';
-      renderExploreGallery();
+      if (hadSearch) {
+        syncExploreUrlHash({ replace: false });
+        fetchExploreWallpapers({ page: 1, append: false });
+      }
     });
 
     // Explore Filter Dropdowns
     DOM.filterAnimeSelect.addEventListener('change', (e) => {
       AppState.selectedAnime = e.target.value;
-      renderExploreGallery();
+      syncExploreUrlHash({ replace: false });
+      fetchExploreWallpapers({ page: 1, append: false });
     });
 
     DOM.filterResolutionSelect.addEventListener('change', (e) => {
       AppState.selectedResolution = e.target.value;
-      renderExploreGallery();
+      syncExploreUrlHash({ replace: false });
+      fetchExploreWallpapers({ page: 1, append: false });
     });
 
     DOM.filterOrientationSelect.addEventListener('change', (e) => {
       AppState.selectedOrientation = e.target.value;
-      renderExploreGallery();
+      syncExploreUrlHash({ replace: false });
+      fetchExploreWallpapers({ page: 1, append: false });
     });
 
     DOM.filterSortSelect.addEventListener('change', (e) => {
       AppState.selectedSort = e.target.value;
-      renderExploreGallery();
+      syncExploreUrlHash({ replace: false });
+      fetchExploreWallpapers({ page: 1, append: false });
     });
+
+    if (DOM.exploreLoadMoreBtn) {
+      DOM.exploreLoadMoreBtn.addEventListener('click', () => {
+        fetchExploreWallpapers({ page: AppState.explorePage + 1, append: true, force: true });
+      });
+    }
 
     DOM.clearAllFiltersBtn.addEventListener('click', clearFilters);
 
@@ -2553,9 +3269,7 @@
     if (trendingViewAll) {
       trendingViewAll.addEventListener('click', (e) => {
         e.preventDefault();
-        AppState.selectedSort = 'popular';
-        DOM.filterSortSelect.value = 'popular';
-        window.location.hash = '#explore';
+        window.location.hash = '#explore?sort=trending';
       });
     }
 
@@ -2564,9 +3278,7 @@
     if (latestViewAll) {
       latestViewAll.addEventListener('click', (e) => {
         e.preventDefault();
-        AppState.selectedSort = 'latest';
-        DOM.filterSortSelect.value = 'latest';
-        window.location.hash = '#explore';
+        window.location.hash = '#explore?sort=latest';
       });
     }
   }
@@ -2601,7 +3313,8 @@
   function clearFilterIndex(idx) {
     if (window._activeFilterClears && window._activeFilterClears[idx]) {
       window._activeFilterClears[idx]();
-      renderExploreGallery();
+      syncExploreUrlHash({ replace: false });
+      fetchExploreWallpapers({ page: 1, append: false, force: true });
     }
   }
 
