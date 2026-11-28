@@ -2912,3 +2912,286 @@ a {
   justify-content: center;
   text-transform: uppercase;
 }
+
+/* ==========================================================================
+   PHASE 2: LIVE API LOADING, EMPTY, ERROR & MEDIA FALLBACK STATES
+   ========================================================================== */
+
+.hero-visual-placeholder {
+  width: 100%;
+  height: 100%;
+  min-height: 400px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.875rem;
+  background: radial-gradient(circle at 30% 25%, var(--accent-red-subtle) 0%, var(--bg-secondary) 70%);
+  color: var(--text-secondary);
+  padding: 2rem;
+  text-align: center;
+}
+
+.hero-placeholder-stamp {
+  width: 52px;
+  height: 52px;
+  font-size: 1.5rem;
+}
+
+.hero-placeholder-label {
+  font-family: var(--font-serif);
+  font-size: 0.9375rem;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.category-card-fallback {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 80% 20%, color-mix(in srgb, var(--cat-accent, #8C857B) 48%, transparent) 0%, transparent 62%),
+    linear-gradient(155deg, color-mix(in srgb, var(--cat-accent, #8C857B) 34%, var(--bg-secondary)) 0%, #252522 100%);
+  transition: transform var(--transition-slow);
+}
+
+.category-card:hover .category-card-fallback {
+  transform: scale(1.04);
+}
+
+.collection-media-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 50% 45%, var(--accent-red-subtle) 0%, var(--bg-secondary) 75%);
+  color: var(--text-muted);
+  font-family: var(--font-serif);
+  font-size: 2rem;
+}
+
+.media-img-fallback {
+  width: 100%;
+  min-height: 180px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--bg-secondary);
+  color: var(--text-muted);
+  font-family: var(--font-serif);
+  font-size: 1.5rem;
+}
+
+/* Skeleton Cards & Pills */
+.skeleton-card {
+  pointer-events: none;
+  cursor: default;
+}
+
+.skeleton-media {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+}
+
+.skeleton-category-card {
+  border-color: var(--border-subtle);
+  background-color: var(--bg-secondary);
+}
+
+.skeleton-line {
+  height: 12px;
+  border-radius: var(--radius-sm);
+}
+
+.skeleton-line-sm {
+  width: 38%;
+  height: 10px;
+}
+
+.skeleton-line-md {
+  width: 58%;
+}
+
+.skeleton-line-lg {
+  width: 82%;
+  height: 16px;
+}
+
+.skeleton-pill {
+  display: inline-block;
+  width: 112px;
+  height: 36px;
+  border-radius: var(--radius-full);
+}
+
+/* Inline API Empty & Error State Cards */
+.api-state-card {
+  grid-column: 1 / -1;
+  column-span: all;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 3rem 1.75rem;
+  background-color: var(--bg-card);
+  border: 1px dashed var(--border-color);
+  border-radius: var(--radius-lg);
+  gap: 0.625rem;
+}
+
+.api-state-kanji {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-full);
+  border: 1.5px solid var(--border-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-serif);
+  font-size: 1.25rem;
+  color: var(--text-secondary);
+  margin-bottom: 0.25rem;
+}
+
+.api-state-error {
+  border-style: solid;
+  border-color: var(--accent-red-border);
+  background-color: var(--bg-card);
+}
+
+.api-state-error .api-state-kanji {
+  border-color: var(--accent-red-border);
+  background-color: var(--accent-red-subtle);
+  color: var(--accent-red);
+}
+
+.api-state-title {
+  font-family: var(--font-serif);
+  font-size: 1.125rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.api-state-desc {
+  font-size: 0.875rem;
+  color: var(--text-secondary);
+  max-width: 440px;
+  line-height: 1.55;
+}
+
+.api-state-action {
+  margin-top: 0.5rem;
+}
+
+/* Mobile Responsive Refinements (Navbar, Section Headers & Categories Grid) */
+@media (max-width: 768px) {
+  .section-header-split {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1rem;
+  }
+
+  #full-categories-grid {
+    grid-template-columns: 1fr !important;
+    gap: 1.25rem !important;
+  }
+
+  #full-categories-grid .category-card {
+    aspect-ratio: auto !important;
+    min-height: 220px;
+  }
+}
+
+@media (max-width: 576px) {
+  .navbar {
+    gap: 0.5rem;
+  }
+
+  .nav-brand {
+    gap: 0.5rem;
+    min-width: 0;
+  }
+
+  .brand-title {
+    font-size: 1.0625rem;
+  }
+
+  .brand-subtitle {
+    font-size: 0.5625rem;
+    letter-spacing: 0.08em;
+  }
+
+  .nav-actions {
+    gap: 0.25rem;
+    flex-shrink: 0;
+  }
+
+  .icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+}
+
+/* ==========================================================================
+   DEMO PREVIEW SHOWCASE BADGES & MODAL NOTICE (OPTION A RECOVERY)
+   ========================================================================== */
+.card-floating-badge.badge-demo-preview {
+  background-color: rgba(245, 241, 233, 0.92);
+  color: #252522;
+  border: 1px dashed rgba(37, 37, 34, 0.35);
+}
+
+[data-theme="dark"] .card-floating-badge.badge-demo-preview {
+  background-color: rgba(34, 34, 32, 0.92);
+  color: #EDE9DE;
+  border: 1px dashed rgba(237, 233, 222, 0.35);
+}
+
+.trending-card .card-floating-badge.badge-demo-preview {
+  top: 0.75rem;
+  left: auto;
+  right: 0.75rem;
+}
+
+.collection-card .card-floating-badge.badge-demo-preview {
+  top: 0.75rem;
+  left: 0.75rem;
+}
+
+.wallpaper-card.is-demo-preview,
+.trending-card.is-demo-preview,
+.collection-card.is-demo-preview {
+  border-style: dashed;
+}
+
+.badge-demo-preview-inline {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2rem 0.55rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-secondary);
+  border: 1px dashed var(--border-color);
+  color: var(--text-secondary);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.modal-demo-notice {
+  margin: 0.75rem 0 1rem;
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-secondary);
+  border: 1px dashed var(--border-color);
+  color: var(--text-secondary);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.modal-info-panel button:disabled,
+.modal-info-panel select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}

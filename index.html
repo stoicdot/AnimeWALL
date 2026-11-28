@@ -181,16 +181,22 @@
             </div>
 
             <!-- Right Hero Cinematic Visual Frame -->
-            <div class="hero-visual-frame">
+            <div class="hero-visual-frame" id="home-hero-frame">
               <img 
-                src="https://images.unsplash.com/photo-1503899036084-c55cdd92da26?auto=format&fit=crop&w=1600&q=85" 
-                alt="Twilight Over Shinjuku Crossing Anime Aesthetic Landscape" 
+                src="" 
+                alt="Curated Anime Aesthetic Wallpaper" 
                 class="hero-img"
+                id="home-hero-img"
                 loading="eager"
+                style="display:none;"
               >
+              <div class="hero-visual-placeholder" id="home-hero-placeholder">
+                <div class="hanko-stamp hero-placeholder-stamp" aria-hidden="true">壁</div>
+                <span class="hero-placeholder-label">AnimeWall Curated Archive</span>
+              </div>
               <div class="hero-artwork-attribution">
                 <div class="hanko-mini">印</div>
-                <span>Curated: Twilight Over Shinjuku — 4K Ultra HD</span>
+                <span id="home-hero-attribution">Curated Gallery — Loading preview...</span>
               </div>
             </div>
           </div>
@@ -198,7 +204,7 @@
           <!-- Micro Stats Strip -->
           <div class="stats-strip">
             <div class="stat-item">
-              <span class="stat-number">4,800+</span>
+              <span class="stat-number" id="stat-wallpapers-count">—</span>
               <span class="stat-label">Master Wallpapers</span>
             </div>
             <div class="stat-item">
@@ -206,7 +212,7 @@
               <span class="stat-label">Lossless Resolutions</span>
             </div>
             <div class="stat-item">
-              <span class="stat-number">8 Styles</span>
+              <span class="stat-number" id="stat-categories-count">—</span>
               <span class="stat-label">Aesthetic Categories</span>
             </div>
             <div class="stat-item">

@@ -125,7 +125,7 @@ const COLLECTIONS_DATA = [
     description: "Ghibli-inspired verdant moss, wooden footbridges crossing mountain creeks, and distant cedar ridges crowned in morning vapor.",
     curatorNote: "Harmonious earth tones that reduce eye fatigue during long sessions.",
     cover: "https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?auto=format&fit=crop&w=1000&q=85",
-    wallpaperIds: ["wall-4", "wall-10", "wall-16", "wall-23"]
+    wallpaperIds: ["wall-4", "wall-16", "wall-23"]
   },
   {
     id: "neon-nights",
@@ -145,7 +145,7 @@ const COLLECTIONS_DATA = [
     description: "Intimate Japanese ink aesthetics, moonlit courtyards, solitary wanderers, and deep contemplative black canvases.",
     curatorNote: "Minimal distractions, maximum elegance.",
     cover: "https://images.unsplash.com/photo-1514565131-fce0801e5785?auto=format&fit=crop&w=1000&q=85",
-    wallpaperIds: ["wall-7", "wall-14", "wall-20", "wall-25"]
+    wallpaperIds: ["wall-7", "wall-14", "wall-18", "wall-20"]
   }
 ];
 
@@ -401,34 +401,6 @@ const WALLPAPERS_DATA = [
     description: "Crisp turquoise waters meeting an endless powder-blue sky with gentle sea breezes and soaring birds.",
     image: "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1600&q=85",
     thumb: "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=800&q=80"
-  },
-  {
-    id: "wall-10",
-    title: "Misty Mount Fuji at Dawn",
-    kanji: "暁の霊峰富士",
-    anime: "Demon Slayer",
-    artist: "ufotable",
-    category: "Japanese Aesthetic",
-    collection: "quiet-mountains",
-    resolution: "3840 x 2160 (4K UHD)",
-    aspectRatio: "16:9",
-    orientation: "Landscape",
-    width: 3840,
-    height: 2160,
-    fileSize: "8.9 MB",
-    format: "PNG Lossless",
-    featured: true,
-    trending: true,
-    latest: false,
-    rank: 10,
-    views: 38700,
-    downloads: 18900,
-    likes: 4920,
-    colors: ["#20263E", "#E37060", "#F2B880", "#EAE5DA"],
-    tags: ["fuji", "sunrise", "mountain", "japan", "sacred", "clouds"],
-    description: "Mount Fuji's snow-dusted volcanic cone rising gracefully above purple morning fog into an incandescent apricot dawn.",
-    image: "https://images.unsplash.com/photo-1528164344705-475426879c0d?auto=format&fit=crop&w=1600&q=85",
-    thumb: "https://images.unsplash.com/photo-1528164344705-475426879c0d?auto=format&fit=crop&w=800&q=80"
   },
   {
     id: "wall-11",
@@ -854,3 +826,11 @@ const RESOLUTIONS = [
 
 // Orientations
 const ORIENTATIONS = ["All", "Landscape", "Portrait", "Ultrawide"];
+
+// Mark all static fallback entries explicitly as unverified demo previews
+WALLPAPERS_DATA.forEach((item) => {
+  item._isDemoPreview = true;
+});
+COLLECTIONS_DATA.forEach((coll) => {
+  coll._isDemoPreview = true;
+});
