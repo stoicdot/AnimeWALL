@@ -22,7 +22,24 @@
     selectedResolution: 'All Resolutions',
     selectedOrientation: 'All',
     selectedSort: 'popular',
-    favorites: new Set(),
+    // Phase 5 Dual-Mode Favorites State (Guest localStorage vs Logged-in /api/favorites)
+    guestFavorites: new Set(),
+    serverFavorites: new Set(),
+    favoritesLoadedFromServer: false,
+    favoritesLoading: false,
+    favoritesError: null,
+    favoritesRequestSeq: 0,
+    favoritesSyncPromise: null,
+    favoriteMutationInFlight: new Set(),
+    sessionValidationPromise: null,
+    lastSyncedUserId: null,
+    batchDownloading: false,
+    // Command Palette Live Search State
+    commandSearchTimer: null,
+    commandRequestSeq: 0,
+    commandLastQuery: null,
+    commandItems: [],
+    commandSelectedIndex: -1,
     theme: 'light',
     activeModalIndex: -1,
     // Phase 2 Live API Cache & Request Deduplication
@@ -185,9 +202,14 @@
     // Favorites Page
     favoritesMasonryGallery: document.getElementById('favorites-masonry-gallery'),
     favoritesEmptyState: document.getElementById('favorites-empty-state'),
+    favoritesStatePanel: document.getElementById('favorites-state-panel'),
+    favSyncBanner: document.getElementById('fav-sync-banner'),
+    favSyncBannerDesc: document.getElementById('fav-sync-banner-desc'),
+    favLoginSyncBtn: document.getElementById('fav-login-sync-btn'),
     favStatusSubtitle: document.getElementById('fav-status-subtitle'),
     favDownloadAllBtn: document.getElementById('fav-download-all-btn'),
     favClearAllBtn: document.getElementById('fav-clear-all-btn'),
+    navFavBtn: document.getElementById('nav-fav-btn'),
 
     // Wallpaper Details Modal
     modal: document.getElementById('wallpaper-detail-modal'),
@@ -228,23 +250,76 @@
   // ========================================================================
   // Initialization & Storage Sync
   // ========================================================================
+  function isUserLoggedIn() {
+    return typeof AnimeWallAuth !== 'undefined' && AnimeWallAuth.isLoggedIn();
+  }
+
+  function isDemoWallpaperId(id) {
+    if (!id || typeof WALLPAPERS_DATA === 'undefined' || !Array.isArray(WALLPAPERS_DATA)) {
+      return false;
+    }
+    return WALLPAPERS_DATA.some((w) => w.id === id) && !AppState.liveWallpapersMap.has(id);
+  }
+
+  function getActiveFavoritesSet() {
+    return isUserLoggedIn() ? AppState.serverFavorites : AppState.guestFavorites;
+  }
+
+  function isWallpaperFavorited(id) {
+    if (!id || isDemoWallpaperId(id)) return false;
+    return getActiveFavoritesSet().has(id);
+  }
+
   function initApp() {
     loadStoredPreferences();
     setupDropdownFilters();
     renderCategoryPills();
-    renderFavoritesView();
     setupEventListeners();
     setupAuthEventListeners();
+
     if (typeof AnimeWallAuth !== 'undefined' && AnimeWallAuth.getToken()) {
-      AnimeWallAuth.validateSession().then(updateNavAuthState, updateNavAuthState);
+      updateNavAuthState();
+      AppState.sessionValidationPromise = AnimeWallAuth.validateSession()
+        .then(function (valid) {
+          updateNavAuthState();
+          if (valid && isUserLoggedIn()) {
+            return syncFavoritesOnAuth({ migrateGuest: true, silent: true });
+          }
+          if (typeof AnimeWallAuth.isValidationUnavailable === 'function' &&
+            AnimeWallAuth.isValidationUnavailable() &&
+            isUserLoggedIn()) {
+            // Preserve local authenticated session when backend is temporarily unreachable;
+            // keep guest localStorage untouched and defer /api/favorites until Retry or recovery.
+            AppState.favoritesError = (typeof AnimeWallAuth.getValidationError === 'function' && AnimeWallAuth.getValidationError()) ||
+              new Error('Session validation unavailable. Server may be temporarily offline.');
+            updateNavFavoritesBadge();
+            syncAllFavoriteButtons();
+            return null;
+          }
+          AppState.serverFavorites.clear();
+          AppState.favoritesLoadedFromServer = false;
+          AppState.lastSyncedUserId = null;
+          updateNavFavoritesBadge();
+          syncAllFavoriteButtons();
+          return null;
+        })
+        .catch(function () {
+          updateNavAuthState();
+          return null;
+        })
+        .finally(function () {
+          AppState.sessionValidationPromise = null;
+        });
     } else {
       updateNavAuthState();
+      updateNavFavoritesBadge();
     }
+
     handleRoute();
   }
 
   function loadStoredPreferences() {
-    // Favorites (exclude any static demo preview IDs)
+    // Guest Favorites only (never stores Demo Preview IDs or authenticated server favorites)
     try {
       const savedFavs = localStorage.getItem('animewall_favorites');
       if (savedFavs) {
@@ -254,7 +329,9 @@
             ? WALLPAPERS_DATA.map((w) => w.id)
             : []
         );
-        AppState.favorites = new Set((Array.isArray(parsed) ? parsed : []).filter((id) => !demoIds.has(id)));
+        AppState.guestFavorites = new Set(
+          (Array.isArray(parsed) ? parsed : []).filter((id) => typeof id === 'string' && id.trim() && !demoIds.has(id))
+        );
       }
     } catch (e) {
       console.warn('LocalStorage not accessible', e);
@@ -271,8 +348,9 @@
   }
 
   function saveStoredPreferences() {
+    // Persist strictly guest favorites to localStorage
     try {
-      localStorage.setItem('animewall_favorites', JSON.stringify([...AppState.favorites]));
+      localStorage.setItem('animewall_favorites', JSON.stringify([...AppState.guestFavorites]));
     } catch (e) {}
   }
 
@@ -517,7 +595,7 @@
     } else if (viewName === 'collections') {
       loadHomeCollections();
     } else if (viewName === 'favorites') {
-      renderFavoritesView();
+      loadAndRenderFavoritesView();
     }
 
     // Scroll to top
@@ -853,7 +931,7 @@
   // ========================================================================
   function createWallpaperCardElement(wallpaper) {
     const isDemo = !!wallpaper._isDemoPreview;
-    const isFav = !isDemo && AppState.favorites.has(wallpaper.id);
+    const isFav = !isDemo && isWallpaperFavorited(wallpaper.id);
     const article = document.createElement('article');
     article.className = `wallpaper-card${isDemo ? ' is-demo-preview' : ''}`;
     article.dataset.id = wallpaper.id;
@@ -2316,65 +2394,436 @@
   }
 
   // ========================================================================
-  // Favorites Management
+  // Favorites Management (Phase 5: Dual-Mode Guest & Authenticated Sync)
   // ========================================================================
-  function toggleFavorite(wallpaperId, event) {
+  function syncFavoriteButtonsForId(wallpaperId) {
+    if (!wallpaperId) return;
+    const isFav = isWallpaperFavorited(wallpaperId);
+    document.querySelectorAll(`[data-fav-id="${wallpaperId}"]`).forEach((btn) => {
+      btn.classList.toggle('active', isFav);
+      btn.title = isFav ? 'Remove from Favorites' : 'Save to Favorites';
+      btn.setAttribute('aria-label', btn.title);
+      const svg = btn.querySelector('svg');
+      if (svg) svg.setAttribute('fill', isFav ? 'currentColor' : 'none');
+    });
+  }
+
+  function syncAllFavoriteButtons() {
+    document.querySelectorAll('[data-fav-id]').forEach((btn) => {
+      const id = btn.getAttribute('data-fav-id');
+      const isFav = isWallpaperFavorited(id);
+      btn.classList.toggle('active', isFav);
+      btn.title = isFav ? 'Remove from Favorites' : 'Save to Favorites';
+      btn.setAttribute('aria-label', btn.title);
+      const svg = btn.querySelector('svg');
+      if (svg) svg.setAttribute('fill', isFav ? 'currentColor' : 'none');
+    });
+  }
+
+  function updateNavFavoritesBadge() {
+    if (!DOM.navFavCount) return;
+    const count = getActiveFavoritesSet().size;
+    DOM.navFavCount.textContent = String(count);
+    DOM.navFavCount.classList.toggle('empty', count === 0);
+  }
+
+  async function syncFavoritesOnAuth(options) {
+    const migrateGuest = !(options && options.migrateGuest === false);
+    const force = !!(options && options.force);
+    const silent = !!(options && options.silent);
+
+    if (!isUserLoggedIn()) {
+      AppState.serverFavorites.clear();
+      AppState.favoritesLoadedFromServer = false;
+      AppState.favoritesError = null;
+      AppState.lastSyncedUserId = null;
+      updateNavFavoritesBadge();
+      syncAllFavoriteButtons();
+      return [];
+    }
+
+    if (AppState.favoritesSyncPromise) {
+      return AppState.favoritesSyncPromise;
+    }
+
+    const reqSeq = ++AppState.favoritesRequestSeq;
+    const currentUser = typeof AnimeWallAuth !== 'undefined' ? AnimeWallAuth.getUser() : null;
+    AppState.favoritesLoading = true;
+    AppState.favoritesError = null;
+
+    AppState.favoritesSyncPromise = (async function () {
+      try {
+        // 1. Fetch authoritative server favorites
+        let listRes = await AnimeWallAPI.favorites.list();
+        if (reqSeq !== AppState.favoritesRequestSeq || !isUserLoggedIn()) return null;
+
+        let rows = Array.isArray(listRes && listRes.data) ? listRes.data : [];
+        const serverIds = new Set();
+        rows.forEach((row) => {
+          if (row && row.wallpaper) {
+            const normalized = normalizeWallpaper(row.wallpaper);
+            if (normalized && !normalized._isDemoPreview) {
+              serverIds.add(normalized.id);
+            }
+          }
+        });
+
+        // 2. Merge guest live favorites on login without creating duplicates
+        if (migrateGuest && AppState.guestFavorites.size > 0) {
+          const guestIds = Array.from(AppState.guestFavorites).filter((id) => !isDemoWallpaperId(id));
+          let guestChanged = false;
+          let migratedCount = 0;
+          const failedIds = [];
+
+          // Remove any guest IDs already saved on the server without redundant POST calls
+          guestIds.forEach((id) => {
+            if (serverIds.has(id)) {
+              AppState.guestFavorites.delete(id);
+              guestChanged = true;
+            }
+          });
+
+          const toMigrate = guestIds.filter((id) => !serverIds.has(id));
+          for (const id of toMigrate) {
+            if (reqSeq !== AppState.favoritesRequestSeq || !isUserLoggedIn()) return null;
+            try {
+              await AnimeWallAPI.favorites.add(id);
+              AppState.guestFavorites.delete(id);
+              serverIds.add(id);
+              guestChanged = true;
+              migratedCount++;
+            } catch (migErr) {
+              if (migErr && migErr.status === 404) {
+                // Prune deleted/invalid wallpaper ID cleanly
+                AppState.guestFavorites.delete(id);
+                guestChanged = true;
+              } else {
+                // Keep failed ID in localStorage so it can retry on next sync
+                failedIds.push(id);
+              }
+            }
+          }
+
+          if (guestChanged) {
+            saveStoredPreferences();
+          }
+
+          // Re-fetch authoritative server list once after migrations succeed
+          if (migratedCount > 0 && isUserLoggedIn() && reqSeq === AppState.favoritesRequestSeq) {
+            try {
+              listRes = await AnimeWallAPI.favorites.list();
+              rows = Array.isArray(listRes && listRes.data) ? listRes.data : rows;
+              serverIds.clear();
+              rows.forEach((row) => {
+                if (row && row.wallpaper) {
+                  const normalized = normalizeWallpaper(row.wallpaper);
+                  if (normalized && !normalized._isDemoPreview) {
+                    serverIds.add(normalized.id);
+                  }
+                }
+              });
+            } catch (_refreshErr) {
+              // Keep merged serverIds populated above if refresh hiccups
+            }
+          }
+
+          if (migratedCount > 0 && failedIds.length === 0) {
+            showToast(`Synced ${migratedCount} saved wallpaper${migratedCount === 1 ? '' : 's'} to your account!`, 'success');
+          } else if (migratedCount > 0 && failedIds.length > 0) {
+            showToast(`Synced ${migratedCount} wallpaper(s); ${failedIds.length} remaining kept locally to retry.`, 'info');
+          } else if (failedIds.length > 0 && !silent) {
+            showToast('Could not sync some local favorites right now. Kept safely in browser storage.', 'info');
+          }
+        }
+
+        if (reqSeq !== AppState.favoritesRequestSeq || !isUserLoggedIn()) return null;
+
+        AppState.serverFavorites = serverIds;
+        AppState.favoritesLoadedFromServer = true;
+        AppState.favoritesError = null;
+        AppState.lastSyncedUserId = currentUser ? currentUser.id : null;
+
+        updateNavFavoritesBadge();
+        syncAllFavoriteButtons();
+        if (AppState.currentWallpaperId) {
+          syncModalFavoriteState();
+        }
+        if (AppState.currentView === 'favorites') {
+          renderFavoritesView();
+        }
+        return rows;
+      } catch (err) {
+        if (reqSeq !== AppState.favoritesRequestSeq) return null;
+        AppState.favoritesError = err || new Error('Failed to load favorites.');
+        updateNavFavoritesBadge();
+        if (AppState.currentView === 'favorites') {
+          renderFavoritesView();
+        }
+        throw err;
+      } finally {
+        if (reqSeq === AppState.favoritesRequestSeq) {
+          AppState.favoritesLoading = false;
+        }
+        AppState.favoritesSyncPromise = null;
+      }
+    })();
+
+    return AppState.favoritesSyncPromise;
+  }
+
+  async function toggleFavorite(wallpaperId, event) {
     if (event) event.stopPropagation();
+    if (!wallpaperId) return;
 
     const wallpaper = findWallpaperById(wallpaperId);
-    if (wallpaper && wallpaper._isDemoPreview) {
+    if ((wallpaper && wallpaper._isDemoPreview) || isDemoWallpaperId(wallpaperId)) {
       showToast('Demo previews cannot be saved to favorites.', 'info');
       return;
     }
 
-    const isFav = AppState.favorites.has(wallpaperId);
+    if (AppState.favoriteMutationInFlight.has(wallpaperId)) return;
+
     const title = wallpaper ? wallpaper.title : 'Wallpaper';
 
-    if (isFav) {
-      AppState.favorites.delete(wallpaperId);
+    if (isUserLoggedIn()) {
+      const wasFav = AppState.serverFavorites.has(wallpaperId);
+      AppState.favoriteMutationInFlight.add(wallpaperId);
+
+      // Briefly mark matching buttons busy without corrupting saved state
+      document.querySelectorAll(`[data-fav-id="${wallpaperId}"]`).forEach((b) => { b.disabled = true; });
+      if (AppState.currentWallpaperId === wallpaperId && DOM.modalFavToggleBtn) {
+        DOM.modalFavToggleBtn.disabled = true;
+      }
+
+      try {
+        if (wasFav) {
+          await AnimeWallAPI.favorites.remove(wallpaperId);
+          AppState.serverFavorites.delete(wallpaperId);
+          if (wallpaper && typeof wallpaper.likes === 'number' && wallpaper.likes > 0) {
+            wallpaper.likes -= 1;
+          }
+          showToast(`Removed "${title}" from Favorites`, 'info');
+        } else {
+          await AnimeWallAPI.favorites.add(wallpaperId);
+          AppState.serverFavorites.add(wallpaperId);
+          if (wallpaper && typeof wallpaper.likes === 'number') {
+            wallpaper.likes += 1;
+          }
+          showToast(`Saved "${title}" to Favorites`, 'success');
+        }
+        AppState.favoritesError = null;
+        AppState.favoritesLoadedFromServer = true;
+      } catch (err) {
+        showToast((err && err.message) || 'Could not update favorites. Please try again.', 'error');
+      } finally {
+        AppState.favoriteMutationInFlight.delete(wallpaperId);
+        document.querySelectorAll(`[data-fav-id="${wallpaperId}"]`).forEach((b) => { b.disabled = false; });
+        updateNavFavoritesBadge();
+        syncFavoriteButtonsForId(wallpaperId);
+        if (AppState.currentWallpaperId === wallpaperId) {
+          syncModalFavoriteState();
+        }
+        if (AppState.currentView === 'favorites') {
+          renderFavoritesView();
+        }
+      }
+      return;
+    }
+
+    // Guest mode: stored cleanly in localStorage
+    const wasFav = AppState.guestFavorites.has(wallpaperId);
+    if (wasFav) {
+      AppState.guestFavorites.delete(wallpaperId);
       showToast(`Removed "${title}" from Favorites`, 'info');
     } else {
-      AppState.favorites.add(wallpaperId);
+      AppState.guestFavorites.add(wallpaperId);
       showToast(`Saved "${title}" to Favorites`, 'success');
     }
 
     saveStoredPreferences();
     updateNavFavoritesBadge();
+    syncFavoriteButtonsForId(wallpaperId);
 
-    // Sync button states on cards
-    document.querySelectorAll(`[data-fav-id="${wallpaperId}"]`).forEach(btn => {
-      if (AppState.favorites.has(wallpaperId)) {
-        btn.classList.add('active');
-        btn.querySelector('svg').setAttribute('fill', 'currentColor');
-      } else {
-        btn.classList.remove('active');
-        btn.querySelector('svg').setAttribute('fill', 'none');
-      }
-    });
-
-    // If modal is open for this wallpaper, update modal button
     if (AppState.currentWallpaperId === wallpaperId) {
       syncModalFavoriteState();
     }
-
-    // If on favorites view, re-render
     if (AppState.currentView === 'favorites') {
       renderFavoritesView();
     }
   }
 
-  function updateNavFavoritesBadge() {
-    const count = AppState.favorites.size;
-    DOM.navFavCount.textContent = count;
-    if (count > 0) {
-      DOM.navFavCount.classList.remove('empty');
-    } else {
-      DOM.navFavCount.classList.add('empty');
+  async function loadAndRenderFavoritesView(options) {
+    const force = !!(options && options.force);
+
+    if (AppState.sessionValidationPromise) {
+      try {
+        await AppState.sessionValidationPromise;
+      } catch (_e) { /* handled */ }
     }
+
+    if (DOM.favSyncBanner) {
+      DOM.favSyncBanner.hidden = isUserLoggedIn();
+    }
+
+    if (isUserLoggedIn()) {
+      if (typeof AnimeWallAuth !== 'undefined' &&
+        typeof AnimeWallAuth.isValidationUnavailable === 'function' &&
+        AnimeWallAuth.isValidationUnavailable()) {
+        const lastAttempt = typeof AnimeWallAuth.getLastValidationAttemptAt === 'function'
+          ? AnimeWallAuth.getLastValidationAttemptAt()
+          : 0;
+        const shouldRetryAuth = force || (Date.now() - lastAttempt > 2000);
+
+        if (shouldRetryAuth) {
+          AppState.favoritesError = null;
+          if (DOM.favoritesStatePanel) {
+            DOM.favoritesStatePanel.hidden = false;
+            renderSectionSkeletons(DOM.favoritesStatePanel, 'masonry', 4);
+          }
+          if (DOM.favoritesMasonryGallery) DOM.favoritesMasonryGallery.textContent = '';
+          if (DOM.favoritesEmptyState) DOM.favoritesEmptyState.style.display = 'none';
+          if (DOM.favDownloadAllBtn) DOM.favDownloadAllBtn.style.display = 'none';
+          if (DOM.favClearAllBtn) DOM.favClearAllBtn.style.display = 'none';
+          if (DOM.favStatusSubtitle) DOM.favStatusSubtitle.textContent = 'Reconnecting session...';
+
+          const recovered = await AnimeWallAuth.retryValidation();
+          updateNavAuthState();
+          if (!recovered) {
+            if (AnimeWallAuth.isValidationUnavailable() && isUserLoggedIn()) {
+              AppState.favoritesError = AnimeWallAuth.getValidationError() ||
+                new Error('Backend temporarily unavailable. Please retry.');
+              renderFavoritesView();
+              return;
+            }
+            // Session was confirmed invalid (401) and cleared; fall through cleanly to guest mode
+          }
+        } else {
+          AppState.favoritesError = AnimeWallAuth.getValidationError() ||
+            new Error('Backend temporarily unavailable. Please retry.');
+          renderFavoritesView();
+          return;
+        }
+      }
+    }
+
+    if (isUserLoggedIn()) {
+      if (!AppState.favoritesLoadedFromServer || AppState.favoritesError || force) {
+        AppState.favoritesError = null;
+        if (DOM.favoritesStatePanel) {
+          DOM.favoritesStatePanel.hidden = false;
+          renderSectionSkeletons(DOM.favoritesStatePanel, 'masonry', 4);
+        }
+        if (DOM.favoritesMasonryGallery) DOM.favoritesMasonryGallery.textContent = '';
+        if (DOM.favoritesEmptyState) DOM.favoritesEmptyState.style.display = 'none';
+        if (DOM.favDownloadAllBtn) DOM.favDownloadAllBtn.style.display = 'none';
+        if (DOM.favClearAllBtn) DOM.favClearAllBtn.style.display = 'none';
+        if (DOM.favStatusSubtitle) DOM.favStatusSubtitle.textContent = 'Loading your synced favorites...';
+
+        try {
+          await syncFavoritesOnAuth({ migrateGuest: true, force: true, silent: true });
+        } catch (_err) {
+          // renderFavoritesView displays the error + Retry panel
+        }
+      }
+      renderFavoritesView();
+      return;
+    }
+
+    // Guest mode: hydrate any stored public_ids missing from cache (e.g. cold page reload on #favorites)
+    const missingIds = Array.from(AppState.guestFavorites)
+      .filter((id) => !isDemoWallpaperId(id) && !AppState.liveWallpapersMap.has(id));
+
+    if (missingIds.length > 0) {
+      AppState.favoritesError = null;
+      if (DOM.favoritesStatePanel) {
+        DOM.favoritesStatePanel.hidden = false;
+        renderSectionSkeletons(DOM.favoritesStatePanel, 'masonry', Math.min(4, missingIds.length));
+      }
+      if (DOM.favoritesMasonryGallery) DOM.favoritesMasonryGallery.textContent = '';
+      if (DOM.favoritesEmptyState) DOM.favoritesEmptyState.style.display = 'none';
+      if (DOM.favStatusSubtitle) DOM.favStatusSubtitle.textContent = 'Loading your saved wallpapers...';
+
+      const results = await Promise.allSettled(
+        missingIds.map((id) => AnimeWallAPI.wallpapers.get(id).then((raw) => ({ id: id, raw: raw })))
+      );
+
+      let guestPruned = false;
+      let firstFetchError = null;
+      results.forEach((res) => {
+        if (res.status === 'fulfilled') {
+          const normalized = normalizeWallpaper(res.value.raw);
+          if (!normalized || normalized._isDemoPreview) {
+            AppState.guestFavorites.delete(res.value.id);
+            guestPruned = true;
+          }
+        } else {
+          const err = res.reason;
+          if (err && err.status === 404) {
+            // Unavailable/deleted wallpaper
+          } else if (!firstFetchError) {
+            firstFetchError = err || new Error('Failed to load saved wallpapers.');
+          }
+        }
+      });
+
+      // Prune specific 404 items safely
+      results.forEach((res, idx) => {
+        if (res.status === 'rejected' && res.reason && res.reason.status === 404) {
+          AppState.guestFavorites.delete(missingIds[idx]);
+          guestPruned = true;
+        }
+      });
+
+      if (guestPruned) {
+        saveStoredPreferences();
+        updateNavFavoritesBadge();
+      }
+      AppState.favoritesError = firstFetchError;
+    } else {
+      AppState.favoritesError = null;
+    }
+
+    renderFavoritesView();
   }
 
   function renderFavoritesView() {
-    const favWallpapers = Array.from(AppState.favorites)
+    if (!DOM.favoritesMasonryGallery || !DOM.favoritesEmptyState) return;
+    const loggedIn = isUserLoggedIn();
+    const user = loggedIn && typeof AnimeWallAuth !== 'undefined' ? AnimeWallAuth.getUser() : null;
+
+    if (DOM.favSyncBanner) {
+      DOM.favSyncBanner.hidden = loggedIn;
+    }
+
+    if (AppState.favoritesError) {
+      DOM.favoritesMasonryGallery.textContent = '';
+      DOM.favoritesEmptyState.style.display = 'none';
+      if (DOM.favDownloadAllBtn) DOM.favDownloadAllBtn.style.display = 'none';
+      if (DOM.favClearAllBtn) DOM.favClearAllBtn.style.display = 'none';
+      if (DOM.favStatusSubtitle) {
+        DOM.favStatusSubtitle.textContent = 'Could not load your saved wallpapers from the server.';
+      }
+      if (DOM.favoritesStatePanel) {
+        DOM.favoritesStatePanel.hidden = false;
+        renderSectionError(DOM.favoritesStatePanel, {
+          title: 'Could Not Load Favorites',
+          message: (AppState.favoritesError && AppState.favoritesError.message) || 'Failed to load favorites. Please check your connection and try again.',
+          onRetry: function () {
+            AppState.favoritesError = null;
+            loadAndRenderFavoritesView({ force: true });
+          }
+        });
+      }
+      return;
+    }
+
+    if (DOM.favoritesStatePanel) {
+      DOM.favoritesStatePanel.hidden = true;
+      DOM.favoritesStatePanel.textContent = '';
+    }
+
+    const activeIds = Array.from(getActiveFavoritesSet());
+    const favWallpapers = activeIds
       .map((id) => AppState.liveWallpapersMap.get(id))
       .filter((w) => w && !w._isDemoPreview);
     const count = favWallpapers.length;
@@ -2382,47 +2831,154 @@
     if (count === 0) {
       DOM.favoritesMasonryGallery.textContent = '';
       DOM.favoritesEmptyState.style.display = 'flex';
-      DOM.favStatusSubtitle.textContent = 'Your personal library is currently empty.';
-      DOM.favDownloadAllBtn.style.display = 'none';
-      DOM.favClearAllBtn.style.display = 'none';
+      if (DOM.favStatusSubtitle) {
+        DOM.favStatusSubtitle.textContent = loggedIn
+          ? `Signed in as ${user && user.username ? user.username : 'Curator'} — no synced favorites yet.`
+          : 'No saved wallpapers yet — favorites are stored locally in your browser.';
+      }
+      if (DOM.favDownloadAllBtn) DOM.favDownloadAllBtn.style.display = 'none';
+      if (DOM.favClearAllBtn) DOM.favClearAllBtn.style.display = 'none';
       return;
     }
 
     DOM.favoritesEmptyState.style.display = 'none';
-    DOM.favStatusSubtitle.textContent = `You have saved ${count} curated wallpaper${count > 1 ? 's' : ''}.`;
-    DOM.favDownloadAllBtn.style.display = 'inline-flex';
-    DOM.favClearAllBtn.style.display = 'inline-flex';
+    if (DOM.favStatusSubtitle) {
+      DOM.favStatusSubtitle.textContent = loggedIn
+        ? `Synced to ${user && user.username ? user.username : 'your'} account — ${count} saved wallpaper${count === 1 ? '' : 's'}.`
+        : `Saved locally on your browser — ${count} wallpaper${count === 1 ? '' : 's'} (log in to sync).`;
+    }
+    if (DOM.favDownloadAllBtn) DOM.favDownloadAllBtn.style.display = 'inline-flex';
+    if (DOM.favClearAllBtn) DOM.favClearAllBtn.style.display = 'inline-flex';
     DOM.favoritesMasonryGallery.textContent = '';
     const frag = document.createDocumentFragment();
     favWallpapers.forEach((w) => frag.appendChild(createWallpaperCardElement(w)));
     DOM.favoritesMasonryGallery.appendChild(frag);
   }
 
-  function downloadAllFavorites() {
-    const favWallpapers = Array.from(AppState.favorites)
-      .map((id) => AppState.liveWallpapersMap.get(id))
-      .filter((w) => w && !w._isDemoPreview);
-    const favCount = favWallpapers.length;
-    if (favCount === 0) return;
+  async function downloadAllFavorites() {
+    if (AppState.batchDownloading) return;
 
-    showToast(`Downloading batch archive (${favCount} high-res wallpapers)...`, 'success');
+    const activeIds = Array.from(getActiveFavoritesSet()).filter((id) => !isDemoWallpaperId(id));
+    if (activeIds.length === 0) return;
 
-    const firstFav = favWallpapers[0];
-    if (firstFav && isSafeUrl(firstFav.image)) {
-      downloadFile(firstFav.image, `AnimeWall_Collection_${firstFav.id}.webp`).catch(() => {
-        showToast('Could not download favorite wallpaper.', 'error');
-      });
+    AppState.batchDownloading = true;
+    const dlBtn = DOM.favDownloadAllBtn;
+    const dlSpan = dlBtn ? dlBtn.querySelector('span') : null;
+    if (dlBtn) dlBtn.disabled = true;
+
+    let downloaded = 0;
+    let unavailable = 0;
+    let failed = 0;
+
+    try {
+      for (let i = 0; i < activeIds.length; i++) {
+        const id = activeIds[i];
+        if (dlSpan) {
+          dlSpan.textContent = `Preparing (${i + 1}/${activeIds.length})...`;
+        }
+
+        let wallpaper = AppState.liveWallpapersMap.get(id);
+        if (!wallpaper || !Array.isArray(wallpaper.assets) || wallpaper.assets.length === 0) {
+          try {
+            const raw = await AnimeWallAPI.wallpapers.get(id);
+            wallpaper = normalizeWallpaper(raw);
+          } catch (_fetchErr) {
+            failed++;
+            continue;
+          }
+        }
+
+        if (!wallpaper || wallpaper._isDemoPreview) {
+          unavailable++;
+          continue;
+        }
+
+        const spec = resolveDownloadSpec(wallpaper);
+        if (!spec) {
+          unavailable++;
+          continue;
+        }
+
+        try {
+          if (downloaded > 0) {
+            await new Promise((resolve) => setTimeout(resolve, 450));
+          }
+          await downloadWallpaperWithSignedUrl(wallpaper, spec);
+          downloaded++;
+        } catch (_dlErr) {
+          failed++;
+        }
+      }
+
+      if (downloaded > 0 && unavailable === 0 && failed === 0) {
+        showToast(`Downloaded ${downloaded} high-res wallpaper${downloaded === 1 ? '' : 's'}.`, 'success');
+      } else if (downloaded > 0) {
+        const notes = [];
+        if (unavailable > 0) notes.push(`${unavailable} unavailable`);
+        if (failed > 0) notes.push(`${failed} failed`);
+        showToast(`Downloaded ${downloaded} wallpaper(s) (${notes.join(', ')}).`, 'info');
+      } else if (unavailable > 0 && failed === 0) {
+        showToast('No downloadable asset variants are available for your saved wallpapers.', 'info');
+      } else {
+        showToast('Could not download saved wallpapers right now. Please try again.', 'error');
+      }
+    } finally {
+      AppState.batchDownloading = false;
+      if (dlBtn) dlBtn.disabled = false;
+      if (dlSpan) dlSpan.textContent = 'Download All';
     }
   }
 
-  function clearAllFavorites() {
-    if (AppState.favorites.size === 0) return;
-    if (confirm('Are you sure you want to clear all saved wallpapers from your favorites?')) {
-      AppState.favorites.clear();
+  async function clearAllFavorites() {
+    const activeSet = getActiveFavoritesSet();
+    if (activeSet.size === 0) return;
+
+    if (isUserLoggedIn()) {
+      if (!confirm('Are you sure you want to remove all synced wallpapers from your account favorites?')) {
+        return;
+      }
+      const clearBtn = DOM.favClearAllBtn;
+      if (clearBtn) clearBtn.disabled = true;
+
+      const ids = Array.from(AppState.serverFavorites);
+      let failed = 0;
+      try {
+        for (const id of ids) {
+          try {
+            await AnimeWallAPI.favorites.remove(id);
+            AppState.serverFavorites.delete(id);
+          } catch (err) {
+            if (err && err.status === 404) {
+              AppState.serverFavorites.delete(id);
+            } else {
+              failed++;
+            }
+          }
+        }
+        updateNavFavoritesBadge();
+        syncAllFavoriteButtons();
+        if (AppState.currentWallpaperId) syncModalFavoriteState();
+        renderFavoritesView();
+
+        if (failed === 0) {
+          showToast('All saved favorites cleared from your account.', 'info');
+        } else {
+          showToast(`Cleared most favorites, but ${failed} could not be removed due to an error.`, 'error');
+        }
+      } finally {
+        if (clearBtn) clearBtn.disabled = false;
+      }
+      return;
+    }
+
+    if (confirm('Are you sure you want to clear all saved wallpapers from your local favorites?')) {
+      AppState.guestFavorites.clear();
       saveStoredPreferences();
       updateNavFavoritesBadge();
+      syncAllFavoriteButtons();
+      if (AppState.currentWallpaperId) syncModalFavoriteState();
       renderFavoritesView();
-      showToast('All saved wallpapers cleared', 'info');
+      showToast('All local saved wallpapers cleared.', 'info');
     }
   }
 
@@ -2738,7 +3294,7 @@
     }
 
     DOM.modalFavToggleBtn.disabled = false;
-    const isFav = AppState.favorites.has(AppState.currentWallpaperId);
+    const isFav = isWallpaperFavorited(AppState.currentWallpaperId);
     if (isFav) {
       DOM.modalFavToggleBtn.classList.add('active');
       DOM.modalFavToggleBtn.querySelector('svg').setAttribute('fill', 'currentColor');
@@ -2908,6 +3464,31 @@
     return 'webp';
   }
 
+  function resolveDownloadSpec(wallpaper, preferredVariant) {
+    const availableAssets = getAvailableDownloadAssets(wallpaper);
+    if (availableAssets.length === 0) return null;
+    const chosenAsset = (preferredVariant && availableAssets.find((a) => a.variant === preferredVariant)) ||
+      availableAssets.find((a) => a.variant === 'original') ||
+      availableAssets[0];
+    const cleanTitle = (wallpaper.title || 'Wallpaper').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'Wallpaper';
+    const ext = getExtensionFromContentType(chosenAsset.content_type);
+    return {
+      variant: chosenAsset.variant,
+      fileName: `AnimeWall_${cleanTitle}_${chosenAsset.variant}.${ext}`,
+      label: VARIANT_DISPLAY_LABELS[chosenAsset.variant] || chosenAsset.variant.toUpperCase()
+    };
+  }
+
+  async function downloadWallpaperWithSignedUrl(wallpaper, spec) {
+    const publicId = wallpaper.public_id || wallpaper.id;
+    const downloadMeta = await AnimeWallAPI.wallpapers.requestDownload(publicId, spec.variant);
+    const signedUrl = downloadMeta && downloadMeta.download_url;
+    if (!isSafeUrl(signedUrl)) {
+      throw new Error('Server did not return a valid download link.');
+    }
+    await downloadFile(signedUrl, spec.fileName);
+  }
+
   async function triggerWallpaperDownload() {
     if (!AppState.currentWallpaperId) return;
     const wallpaper = AppState.modalWallpaperObj || findWallpaperById(AppState.currentWallpaperId);
@@ -2917,19 +3498,12 @@
       return;
     }
 
-    const availableAssets = getAvailableDownloadAssets(wallpaper);
-    if (availableAssets.length === 0) {
+    const selectedVariant = DOM.modalDownloadResSelect ? DOM.modalDownloadResSelect.value : '';
+    const spec = resolveDownloadSpec(wallpaper, selectedVariant);
+    if (!spec) {
       showToast('No downloadable variants are available for this wallpaper.', 'info');
       return;
     }
-
-    const selectedVariant = DOM.modalDownloadResSelect ? DOM.modalDownloadResSelect.value : '';
-    const chosenAsset = availableAssets.find((a) => a.variant === selectedVariant) || availableAssets[0];
-    const variant = chosenAsset.variant;
-    const publicId = wallpaper.public_id || wallpaper.id;
-    const cleanTitle = (wallpaper.title || 'Wallpaper').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'Wallpaper';
-    const ext = getExtensionFromContentType(chosenAsset.content_type);
-    const fileName = `AnimeWall_${cleanTitle}_${variant}.${ext}`;
 
     const dlBtn = DOM.modalDownloadBtn;
     const dlSpan = dlBtn ? dlBtn.querySelector('span') : null;
@@ -2937,14 +3511,8 @@
     if (dlSpan) dlSpan.textContent = 'Preparing Download...';
 
     try {
-      const downloadMeta = await AnimeWallAPI.wallpapers.requestDownload(publicId, variant);
-      const signedUrl = downloadMeta && downloadMeta.download_url;
-      if (!isSafeUrl(signedUrl)) {
-        throw new Error('Server did not return a valid download link.');
-      }
-
-      showToast(`Downloading "${wallpaper.title}" (${VARIANT_DISPLAY_LABELS[variant] || variant.toUpperCase()})...`, 'success');
-      await downloadFile(signedUrl, fileName);
+      showToast(`Downloading "${wallpaper.title}" (${spec.label})...`, 'success');
+      await downloadWallpaperWithSignedUrl(wallpaper, spec);
     } catch (err) {
       showToast((err && err.message) || 'Download failed. Please try again.', 'error');
     } finally {
@@ -2977,78 +3545,274 @@
   }
 
   // ========================================================================
-  // Quick Search Command Palette (Ctrl + K)
+  // Quick Search Command Palette (Ctrl + K) — Server Search + Navigation
   // ========================================================================
+  const COMMAND_SHORTCUTS = [
+    { id: 'nav-explore', title: 'Explore Archive', subtitle: 'Browse & filter all wallpapers', kanji: '探', hash: '#explore', keywords: 'explore search browse archive filter gallery' },
+    { id: 'nav-categories', title: 'Aesthetic Categories', subtitle: 'Explore by mood & visual theme', kanji: '分', hash: '#categories', keywords: 'categories styles aesthetics themes' },
+    { id: 'nav-collections', title: 'Themed Collections', subtitle: 'Hand-curated editorial stories', kanji: '集', hash: '#collections', keywords: 'collections curated series stories' },
+    { id: 'nav-favorites', title: 'Saved Favorites', subtitle: 'View your personal sanctuary', kanji: '心', hash: '#favorites', keywords: 'favorites saved library likes heart' },
+    { id: 'nav-about', title: 'About & Contact', subtitle: 'Philosophy, creator & links', kanji: '理', hash: '#about', keywords: 'about contact stoicdot links' },
+    { id: 'act-theme', title: 'Toggle Light / Sumi Night Theme', subtitle: 'Switch visual color mode', kanji: '夜', action: toggleTheme, keywords: 'theme dark light sumi washi mode' }
+  ];
+
   function openCommandPalette() {
+    if (!DOM.commandPaletteModal || !DOM.commandPaletteInput) return;
     DOM.commandPaletteModal.classList.add('open');
+    DOM.commandPaletteModal.setAttribute('aria-hidden', 'false');
     DOM.commandPaletteInput.value = '';
-    renderCommandResults('');
+    AppState.commandLastQuery = null;
+    AppState.commandSelectedIndex = -1;
+    handleCommandQuery('');
     DOM.commandPaletteInput.focus();
   }
 
   function closeCommandPalette() {
+    if (!DOM.commandPaletteModal) return;
+    if (AppState.commandSearchTimer) {
+      clearTimeout(AppState.commandSearchTimer);
+      AppState.commandSearchTimer = null;
+    }
+    AppState.commandRequestSeq++;
     DOM.commandPaletteModal.classList.remove('open');
+    DOM.commandPaletteModal.setAttribute('aria-hidden', 'true');
   }
 
-  function renderCommandResults(query) {
-    if (!DOM.commandResultsList) return;
-    const q = query.toLowerCase().trim();
-    const liveList = Array.from(AppState.liveWallpapersMap.values()).filter((w) => w._isLive);
-    let matches = mergeLiveAndDemoWallpapers(liveList);
+  function getMatchingCommandShortcuts(queryLower) {
+    if (!queryLower) return COMMAND_SHORTCUTS.slice(0, 4);
+    return COMMAND_SHORTCUTS.filter((sc) =>
+      sc.title.toLowerCase().includes(queryLower) ||
+      sc.subtitle.toLowerCase().includes(queryLower) ||
+      sc.keywords.includes(queryLower)
+    );
+  }
 
-    if (q) {
-      matches = matches.filter(w => {
+  function getMatchingDemoCommandWallpapers(queryLower, liveSeenIds) {
+    if (!SHOW_DEMO_SHOWCASE) return [];
+    let demos = getDemoWallpapers().filter((w) => !liveSeenIds.has(w.id));
+    if (queryLower) {
+      demos = demos.filter((w) => {
         const fields = [w.title || '', w.category || '', ...(Array.isArray(w.tags) ? w.tags : [])];
-        if (!w._isDemoPreview) {
-          fields.push(w.anime || '', w.artist || '');
+        return fields.some((val) => val.toLowerCase().includes(queryLower));
+      });
+    }
+    return demos.slice(0, 4);
+  }
+
+  function renderCommandResults(liveMatches, rawQuery, options) {
+    if (!DOM.commandResultsList) return;
+    const isLoading = !!(options && options.loading);
+    const searchError = options && options.error;
+    const q = (rawQuery || '').toLowerCase().trim();
+
+    const liveItems = Array.isArray(liveMatches) ? liveMatches : [];
+    const liveSeenIds = new Set(liveItems.map((w) => w.id));
+    const shortcuts = getMatchingCommandShortcuts(q);
+    const demoItems = getMatchingDemoCommandWallpapers(q, liveSeenIds);
+
+    DOM.commandResultsList.textContent = '';
+    AppState.commandItems = [];
+    const frag = document.createDocumentFragment();
+
+    const addGroupLabel = function (text) {
+      const lbl = document.createElement('div');
+      lbl.className = 'command-group-label';
+      lbl.textContent = text;
+      frag.appendChild(lbl);
+    };
+
+    const registerItem = function (itemEl, onExecute) {
+      const idx = AppState.commandItems.length;
+      itemEl.dataset.cmdIdx = String(idx);
+      itemEl.setAttribute('role', 'option');
+      itemEl.addEventListener('click', function () { onExecute(); });
+      itemEl.addEventListener('mouseenter', function () { updateCommandSelection(idx); });
+      AppState.commandItems.push({ el: itemEl, execute: onExecute });
+      frag.appendChild(itemEl);
+    };
+
+    // 1. Live Archive Section
+    if (isLoading) {
+      addGroupLabel('Live Archive Search');
+      const loadingMsg = document.createElement('div');
+      loadingMsg.style.padding = '0.75rem 0.875rem';
+      loadingMsg.style.fontSize = '0.8125rem';
+      loadingMsg.style.color = 'var(--text-muted)';
+      loadingMsg.textContent = `Searching archive for "${rawQuery.trim()}"...`;
+      frag.appendChild(loadingMsg);
+    } else if (searchError) {
+      addGroupLabel('Live Archive Search');
+      const errMsg = document.createElement('div');
+      errMsg.style.padding = '0.75rem 0.875rem';
+      errMsg.style.fontSize = '0.8125rem';
+      errMsg.style.color = 'var(--accent-red)';
+      errMsg.textContent = 'Could not reach live archive search right now.';
+      frag.appendChild(errMsg);
+    } else if (liveItems.length > 0) {
+      addGroupLabel('Live Archive');
+      liveItems.slice(0, 6).forEach((w) => {
+        const item = document.createElement('div');
+        item.className = 'command-result-item';
+        const thumbUrl = w.thumb || w.image;
+        if (isSafeUrl(thumbUrl)) {
+          const img = document.createElement('img');
+          img.src = thumbUrl;
+          img.alt = w.title;
+          img.className = 'command-result-thumb';
+          item.appendChild(img);
         }
-        return fields.some((val) => val.toLowerCase().includes(q));
+        const info = document.createElement('div');
+        info.className = 'command-result-info';
+        const titleEl = document.createElement('span');
+        titleEl.className = 'command-result-title';
+        titleEl.textContent = w.title;
+        const subEl = document.createElement('span');
+        subEl.className = 'command-result-sub';
+        subEl.textContent = `${w.anime} • ${w.category}`;
+        info.append(titleEl, subEl);
+
+        const badge = document.createElement('span');
+        badge.className = 'command-result-badge is-live';
+        badge.textContent = 'Live';
+
+        item.append(info, badge);
+        registerItem(item, function () { selectCommandItem(w.id); });
       });
     }
 
-    matches = matches.slice(0, 6);
-    DOM.commandResultsList.textContent = '';
+    // 2. Quick Navigation Shortcuts
+    if (shortcuts.length > 0) {
+      addGroupLabel('Navigation Shortcuts');
+      shortcuts.forEach((sc) => {
+        const item = document.createElement('div');
+        item.className = 'command-result-item';
 
-    if (matches.length === 0) {
+        const icon = document.createElement('span');
+        icon.className = 'command-shortcut-icon';
+        icon.setAttribute('aria-hidden', 'true');
+        icon.textContent = sc.kanji;
+
+        const info = document.createElement('div');
+        info.className = 'command-result-info';
+        const titleEl = document.createElement('span');
+        titleEl.className = 'command-result-title';
+        titleEl.textContent = sc.title;
+        const subEl = document.createElement('span');
+        subEl.className = 'command-result-sub';
+        subEl.textContent = sc.subtitle;
+        info.append(titleEl, subEl);
+
+        const badge = document.createElement('span');
+        badge.className = 'command-result-badge';
+        badge.textContent = sc.hash ? 'Jump' : 'Action';
+
+        item.append(icon, info, badge);
+        registerItem(item, function () {
+          closeCommandPalette();
+          if (typeof sc.action === 'function') {
+            sc.action();
+          } else if (sc.hash) {
+            window.location.hash = sc.hash;
+          }
+        });
+      });
+    }
+
+    // 3. Option A Demo Preview Results (strictly isolated & labeled)
+    if (demoItems.length > 0) {
+      addGroupLabel('Demo Previews (Visual Showcase Only)');
+      demoItems.forEach((w) => {
+        const item = document.createElement('div');
+        item.className = 'command-result-item';
+        const thumbUrl = w.thumb || w.image;
+        if (isSafeUrl(thumbUrl)) {
+          const img = document.createElement('img');
+          img.src = thumbUrl;
+          img.alt = `${w.title} (Demo Preview)`;
+          img.className = 'command-result-thumb';
+          item.appendChild(img);
+        }
+        const info = document.createElement('div');
+        info.className = 'command-result-info';
+        const titleEl = document.createElement('span');
+        titleEl.className = 'command-result-title';
+        titleEl.textContent = w.title;
+        const subEl = document.createElement('span');
+        subEl.className = 'command-result-sub';
+        subEl.textContent = `Demo Preview • ${w.category}`;
+        info.append(titleEl, subEl);
+
+        const badge = document.createElement('span');
+        badge.className = 'command-result-badge is-demo';
+        badge.textContent = 'Demo Preview';
+
+        item.append(info, badge);
+        registerItem(item, function () { selectCommandItem(w.id); });
+      });
+    }
+
+    if (AppState.commandItems.length === 0 && !isLoading && !searchError) {
       const empty = document.createElement('div');
       empty.style.padding = '1.5rem';
       empty.style.textAlign = 'center';
       empty.style.color = 'var(--text-muted)';
       empty.style.fontSize = '0.875rem';
-      empty.textContent = `No matching wallpapers found for "${query}"`;
-      DOM.commandResultsList.appendChild(empty);
+      empty.textContent = q ? `No matching wallpapers or shortcuts found for "${rawQuery.trim()}"` : 'No items available right now.';
+      frag.appendChild(empty);
+    }
+
+    DOM.commandResultsList.appendChild(frag);
+    updateCommandSelection(AppState.commandItems.length > 0 ? 0 : -1);
+  }
+
+  function updateCommandSelection(nextIdx) {
+    if (!Array.isArray(AppState.commandItems) || AppState.commandItems.length === 0) {
+      AppState.commandSelectedIndex = -1;
+      return;
+    }
+    const clamped = Math.max(0, Math.min(nextIdx, AppState.commandItems.length - 1));
+    AppState.commandSelectedIndex = clamped;
+    AppState.commandItems.forEach((entry, idx) => {
+      const selected = idx === clamped;
+      entry.el.classList.toggle('selected', selected);
+      entry.el.setAttribute('aria-selected', selected ? 'true' : 'false');
+    });
+    const current = AppState.commandItems[clamped];
+    if (current && current.el && typeof current.el.scrollIntoView === 'function') {
+      current.el.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  async function handleCommandQuery(rawQuery) {
+    const trimmed = (rawQuery || '').trim();
+    if (trimmed === AppState.commandLastQuery) return;
+    AppState.commandLastQuery = trimmed;
+
+    const reqSeq = ++AppState.commandRequestSeq;
+
+    if (!trimmed) {
+      const cachedLive = Array.from(AppState.liveWallpapersMap.values()).filter((w) => w._isLive).slice(0, 4);
+      renderCommandResults(cachedLive, '', { loading: false });
       return;
     }
 
-    const frag = document.createDocumentFragment();
-    matches.forEach((w) => {
-      const item = document.createElement('div');
-      item.className = 'command-result-item';
-      item.addEventListener('click', function () { selectCommandItem(w.id); });
-
-      const thumbUrl = w.thumb || w.image;
-      if (isSafeUrl(thumbUrl)) {
-        const img = document.createElement('img');
-        img.src = thumbUrl;
-        img.alt = w.title;
-        img.className = 'command-result-thumb';
-        item.appendChild(img);
-      }
-
-      const info = document.createElement('div');
-      info.className = 'command-result-info';
-      const titleEl = document.createElement('span');
-      titleEl.className = 'command-result-title';
-      titleEl.textContent = w.title;
-      const subEl = document.createElement('span');
-      subEl.className = 'command-result-sub';
-      subEl.textContent = w._isDemoPreview ? `Demo Preview • ${w.category}` : `${w.anime} • ${w.category}`;
-      info.append(titleEl, subEl);
-
-      item.appendChild(info);
-      frag.appendChild(item);
+    // Immediate local feedback while live server query runs
+    const cachedMatches = Array.from(AppState.liveWallpapersMap.values()).filter((w) => {
+      if (!w._isLive) return false;
+      const lower = trimmed.toLowerCase();
+      return [w.title, w.anime, w.category, w.artist].some((v) => v && v.toLowerCase().includes(lower));
     });
-    DOM.commandResultsList.appendChild(frag);
+    renderCommandResults(cachedMatches, trimmed, { loading: true });
+
+    try {
+      const res = await AnimeWallAPI.wallpapers.list({ search: trimmed, page_size: 6, sort: 'popular' });
+      if (reqSeq !== AppState.commandRequestSeq || !DOM.commandPaletteModal.classList.contains('open')) return;
+      const liveResults = normalizeWallpapersList(res && res.data);
+      renderCommandResults(liveResults, trimmed, { loading: false });
+    } catch (err) {
+      if (reqSeq !== AppState.commandRequestSeq || !DOM.commandPaletteModal.classList.contains('open')) return;
+      renderCommandResults(cachedMatches, trimmed, { loading: false, error: err });
+    }
   }
 
   function selectCommandItem(wallpaperId) {
@@ -3057,16 +3821,22 @@
   }
 
   // ========================================================================
-  // Toast Notifications
+  // Toast Notifications (XSS-Safe DOM Construction)
   // ========================================================================
   function showToast(message, type = 'info') {
+    if (!DOM.toastContainer) return;
     const toast = document.createElement('div');
     toast.className = 'toast toast-accent';
-    toast.innerHTML = `
-      <div class="hanko-mini" style="width:16px;height:16px;font-size:0.625rem;background:var(--accent-red);color:#FFF;border-radius:2px;display:flex;align-items:center;justify-content:center;font-family:var(--font-serif);">印</div>
-      <span>${message}</span>
-    `;
 
+    const mark = document.createElement('div');
+    mark.className = 'hanko-mini';
+    mark.style.cssText = 'width:16px;height:16px;font-size:0.625rem;background:var(--accent-red);color:#FFF;border-radius:2px;display:flex;align-items:center;justify-content:center;font-family:var(--font-serif);flex-shrink:0;';
+    mark.textContent = '印';
+
+    const msgSpan = document.createElement('span');
+    msgSpan.textContent = String(message || '');
+
+    toast.append(mark, msgSpan);
     DOM.toastContainer.appendChild(toast);
 
     setTimeout(() => {
@@ -3200,14 +3970,50 @@
 
     DOM.clearAllFiltersBtn.addEventListener('click', clearFilters);
 
-    // Command Palette Trigger
+    if (DOM.favLoginSyncBtn) {
+      DOM.favLoginSyncBtn.addEventListener('click', function () {
+        openAuthModal('login');
+      });
+    }
+
+    // Command Palette Trigger & Debounced Server Search
     DOM.searchOpenBtn.addEventListener('click', openCommandPalette);
     DOM.commandPaletteModal.addEventListener('click', (e) => {
       if (e.target === DOM.commandPaletteModal) closeCommandPalette();
     });
 
     DOM.commandPaletteInput.addEventListener('input', (e) => {
-      renderCommandResults(e.target.value);
+      const nextVal = e.target.value;
+      const trimmed = nextVal.trim();
+      if (AppState.commandSearchTimer) {
+        clearTimeout(AppState.commandSearchTimer);
+        AppState.commandSearchTimer = null;
+      }
+      if (!trimmed) {
+        handleCommandQuery('');
+        return;
+      }
+      if (trimmed === AppState.commandLastQuery) return;
+      AppState.commandSearchTimer = setTimeout(() => {
+        AppState.commandSearchTimer = null;
+        handleCommandQuery(nextVal);
+      }, 280);
+    });
+
+    DOM.commandPaletteInput.addEventListener('keydown', (e) => {
+      if (!DOM.commandPaletteModal.classList.contains('open')) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        updateCommandSelection(AppState.commandSelectedIndex + 1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        updateCommandSelection(AppState.commandSelectedIndex - 1);
+      } else if (e.key === 'Enter') {
+        if (AppState.commandSelectedIndex >= 0 && AppState.commandItems[AppState.commandSelectedIndex]) {
+          e.preventDefault();
+          AppState.commandItems[AppState.commandSelectedIndex].execute();
+        }
+      }
     });
 
     // Global Keyboard Shortcuts
@@ -3568,7 +4374,11 @@
       DOM.userProfileBtn.appendChild(avatarSpan);
       DOM.userProfileBtn.setAttribute('title', 'Account: ' + (user ? user.username : 'User'));
     } else {
-      DOM.userProfileBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>';
+      DOM.userProfileBtn.textContent = '';
+      DOM.userProfileBtn.appendChild(createSvgElement('0 0 24 24', [
+        { tag: 'path', attrs: { d: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2' } },
+        { tag: 'circle', attrs: { cx: '12', cy: '7', r: '4' } }
+      ]));
       DOM.userProfileBtn.setAttribute('title', 'Login / Register');
       closeUserDropdown();
     }
@@ -3632,12 +4442,38 @@
       }
     });
 
-    // Listen for auth state changes
+    // Listen for auth state changes (sync/migrate favorites on login, restore guest state on logout)
     if (typeof AnimeWallAuth !== 'undefined') {
-      AnimeWallAuth.onAuthChange(function () {
+      AnimeWallAuth.onAuthChange(function (detail) {
         updateNavAuthState();
+        if (detail && detail.loggedIn) {
+          syncFavoritesOnAuth({ migrateGuest: true, force: true }).catch(function () {});
+        } else {
+          AppState.favoritesRequestSeq++;
+          AppState.serverFavorites.clear();
+          AppState.favoritesLoadedFromServer = false;
+          AppState.favoritesError = null;
+          AppState.lastSyncedUserId = null;
+          updateNavFavoritesBadge();
+          syncAllFavoriteButtons();
+          if (AppState.currentWallpaperId) {
+            syncModalFavoriteState();
+          }
+          if (AppState.currentView === 'favorites') {
+            loadAndRenderFavoritesView();
+          }
+        }
       });
     }
+
+    // Listen for auth validation recovery (e.g. 'online' auto-retry or manual Retry)
+    window.addEventListener('animewall:auth-validation', function (e) {
+      var detail = e && e.detail;
+      updateNavAuthState();
+      if (detail && detail.status === 'valid' && isUserLoggedIn() && !AppState.favoritesLoadedFromServer && !AppState.sessionValidationPromise) {
+        syncFavoritesOnAuth({ migrateGuest: true, silent: true }).catch(function () {});
+      }
+    });
 
     // Listen for session expired
     var lastSessionExpiredToastAt = 0;

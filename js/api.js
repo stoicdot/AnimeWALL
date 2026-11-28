@@ -85,18 +85,34 @@ const AnimeWallAPI = (function () {
       }
     }
 
-    // Build fetch options
+    // Build fetch options with timeout safety
+    const timeoutMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : 15000;
+    const controller = (timeoutMs > 0 && typeof AbortController !== 'undefined') ? new AbortController() : null;
     const fetchOpts = { method, headers };
     if (body !== undefined) {
       fetchOpts.body = JSON.stringify(body);
     }
+    if (controller) {
+      fetchOpts.signal = controller.signal;
+    }
 
     // Execute
     let response;
+    let timeoutId = null;
     try {
+      if (controller) {
+        timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+      }
       response = await fetch(url, fetchOpts);
     } catch (networkError) {
+      if (networkError && networkError.name === 'AbortError') {
+        throw new ApiError(0, 'TIMEOUT_ERROR', 'Request timed out. Please try again.', null, null);
+      }
       throw new ApiError(0, 'NETWORK_ERROR', 'Network request failed. Please check your connection.', null, null);
+    } finally {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+      }
     }
 
     // Handle 204 No Content

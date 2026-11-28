@@ -13,7 +13,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&family=Noto+Serif+JP:wght@400;500;600;700&display=swap" rel="stylesheet">
   
   <!-- Stylesheet -->
-  <link rel="stylesheet" href="css/styles.css">
+  <link rel="stylesheet" href="css/styles.css?v=5.1">
 </head>
 <body>
 
@@ -659,8 +659,8 @@
               Your personal library of saved anime wallpapers, stored locally on your device.
             </p>
           </div>
-          <div style="display:flex; gap:0.75rem;">
-            <button class="btn-secondary" id="fav-download-all-btn" style="display:none;" onclick="window.AnimeApp.downloadAllFavorites();">
+          <div class="favorites-actions-group" id="favorites-actions-group">
+            <button type="button" class="btn-secondary" id="fav-download-all-btn" style="display:none;" onclick="window.AnimeApp.downloadAllFavorites();">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px;">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                 <polyline points="7 10 12 15 17 10"></polyline>
@@ -668,11 +668,30 @@
               </svg>
               <span>Download All</span>
             </button>
-            <button class="btn-secondary" id="fav-clear-all-btn" style="display:none;" onclick="window.AnimeApp.clearAllFavorites();">
+            <button type="button" class="btn-secondary" id="fav-clear-all-btn" style="display:none;" onclick="window.AnimeApp.clearAllFavorites();">
               <span>Clear Saved</span>
             </button>
           </div>
         </div>
+
+        <!-- Guest Login-to-Sync Prompt -->
+        <div class="fav-sync-banner" id="fav-sync-banner" hidden>
+          <div class="fav-sync-banner-text">
+            <span class="fav-sync-banner-kanji" aria-hidden="true">同</span>
+            <div>
+              <h2 class="fav-sync-banner-title">Sync Your Saved Wallpapers Across Devices</h2>
+              <p class="fav-sync-banner-desc" id="fav-sync-banner-desc">
+                You are browsing as a guest. Log in or create an account to save your favorite live wallpapers to the cloud automatically.
+              </p>
+            </div>
+          </div>
+          <div class="fav-sync-banner-actions">
+            <button type="button" class="btn-primary" id="fav-login-sync-btn">Login to Sync</button>
+          </div>
+        </div>
+
+        <!-- Favorites Loading / Error State -->
+        <div id="favorites-state-panel" hidden></div>
 
         <!-- Favorites Masonry Gallery -->
         <div class="masonry-gallery" id="favorites-masonry-gallery">
@@ -1074,10 +1093,10 @@
   <!-- ======================================================================
        QUICK SEARCH COMMAND PALETTE (Ctrl + K)
        ====================================================================== -->
-  <div class="command-palette-backdrop" id="command-palette-modal">
-    <div class="command-palette-box">
+  <div class="command-palette-backdrop" id="command-palette-modal" aria-hidden="true">
+    <div class="command-palette-box" role="dialog" aria-modal="true" aria-label="Quick Search Command Palette">
       <div class="command-input-row">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <circle cx="11" cy="11" r="8"></circle>
           <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
         </svg>
@@ -1085,12 +1104,13 @@
           type="text" 
           id="command-palette-input" 
           class="command-input" 
-          placeholder="Search by aesthetic, anime, artist, or collection..."
+          placeholder="Search wallpapers by title, aesthetic, anime, or jump to a page..."
+          aria-label="Search wallpapers and navigation shortcuts"
           autocomplete="off"
         >
         <span class="key-hint">ESC to close</span>
       </div>
-      <div class="command-results-list" id="command-results-list">
+      <div class="command-results-list" id="command-results-list" role="listbox" aria-label="Search Results">
         <!-- Live search results rendered here -->
       </div>
     </div>
@@ -1329,12 +1349,12 @@
         <div class="footer-nav-col">
           <h4 class="footer-col-title">Aesthetics</h4>
           <ul class="footer-links-list">
-            <li><a href="#explore" onclick="window.AnimeApp.quickFilterCategory('nature')" class="footer-link">Nature & Moss (自然)</a></li>
-            <li><a href="#explore" onclick="window.AnimeApp.quickFilterCategory('japanese-aesthetic')" class="footer-link">Japanese Aesthetic (日本美)</a></li>
-            <li><a href="#explore" onclick="window.AnimeApp.quickFilterCategory('cyberpunk')" class="footer-link">Cyberpunk Shibuya (電脳)</a></li>
-            <li><a href="#explore" onclick="window.AnimeApp.quickFilterCategory('minimalist')" class="footer-link">Minimalist Zen (簡素)</a></li>
-            <li><a href="#explore" onclick="window.AnimeApp.quickFilterCategory('dark')" class="footer-link">Yūgen Dark (闇)</a></li>
-            <li><a href="#explore" onclick="window.AnimeApp.quickFilterCategory('landscape')" class="footer-link">Shinkai Horizons (風景)</a></li>
+            <li><a href="#explore?category=nature" class="footer-link">Nature & Moss (自然)</a></li>
+            <li><a href="#explore?category=japanese-aesthetic" class="footer-link">Japanese Aesthetic (日本美)</a></li>
+            <li><a href="#explore?category=cyberpunk" class="footer-link">Cyberpunk Shibuya (電脳)</a></li>
+            <li><a href="#explore?category=minimalist" class="footer-link">Minimalist Zen (簡素)</a></li>
+            <li><a href="#explore?category=dark" class="footer-link">Yūgen Dark (闇)</a></li>
+            <li><a href="#explore?category=landscape" class="footer-link">Shinkai Horizons (風景)</a></li>
           </ul>
         </div>
 
@@ -1368,9 +1388,9 @@
   </footer>
 
   <!-- Scripts -->
-  <script src="js/api.js"></script>
-  <script src="js/auth.js"></script>
-  <script src="js/data.js"></script>
-  <script src="js/app.js"></script>
+  <script src="js/api.js?v=5.1"></script>
+  <script src="js/auth.js?v=5.1"></script>
+  <script src="js/data.js?v=5.1"></script>
+  <script src="js/app.js?v=5.2"></script>
 </body>
 </html>

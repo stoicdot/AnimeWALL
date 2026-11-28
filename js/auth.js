@@ -21,6 +21,12 @@ const AnimeWallAuth = (function () {
   let _token = null;
   let _user = null;
 
+  // Session validation state ('none' | 'validating' | 'valid' | 'unavailable' | 'invalid')
+  let _validationStatus = 'none';
+  let _lastValidationError = null;
+  let _validationPromise = null;
+  let _lastValidationAttemptAt = 0;
+
   // ========================================================================
   // Storage helpers
   // ========================================================================
@@ -90,6 +96,8 @@ const AnimeWallAuth = (function () {
     const data = await AnimeWallAPI.auth.register({ username, email, password });
     // data = { access_token, token_type, expires_in, user: { id, username, email, role } }
     _saveSession(data.access_token, data.user);
+    _validationStatus = 'valid';
+    _lastValidationError = null;
     _dispatchAuthChanged();
     return { user: data.user, token: data.access_token };
   }
@@ -102,6 +110,8 @@ const AnimeWallAuth = (function () {
   async function login({ email, password }) {
     const data = await AnimeWallAPI.auth.login({ email, password });
     _saveSession(data.access_token, data.user);
+    _validationStatus = 'valid';
+    _lastValidationError = null;
     _dispatchAuthChanged();
     return { user: data.user, token: data.access_token };
   }
@@ -118,28 +128,120 @@ const AnimeWallAuth = (function () {
       // Server may already have invalidated; proceed with local cleanup
     }
     _clearSession();
+    _validationStatus = 'none';
+    _lastValidationError = null;
+    _validationPromise = null;
     _dispatchAuthChanged();
   }
 
+  function _isTransientValidationError(err) {
+    if (!err) return true;
+    if (err.status === 401) return false;
+    return !err.status || err.status === 0 || err.status === 408 || err.status >= 500 ||
+      err.code === 'NETWORK_ERROR' || err.code === 'TIMEOUT_ERROR' || err.name === 'AbortError';
+  }
+
+  function _dispatchValidationStateEvent(status, error) {
+    window.dispatchEvent(new CustomEvent('animewall:auth-validation', {
+      detail: {
+        status: status,
+        unavailable: status === 'unavailable',
+        loggedIn: isLoggedIn(),
+        error: error || null,
+      },
+    }));
+  }
+
   /**
-   * Validate the stored token by calling GET /auth/me.
-   * If the token is invalid or expired, the session is cleared silently.
-   * @returns {Promise<boolean>} Whether the session is still valid
+   * Validate the stored token by calling GET /auth/me (deduplicated).
+   * - Clears session ONLY on explicit HTTP 401 from backend.
+   * - On network error, timeout, or HTTP 5xx, preserves token & user and marks
+   *   validation temporarily unavailable so callers can safely retry.
+   * @param {{ force?: boolean }} [options]
+   * @returns {Promise<boolean>} Whether the backend confirmed the session is valid
    */
-  async function validateSession() {
-    if (!_token) return false;
-    try {
-      const user = await AnimeWallAPI.auth.me();
-      _user = user;
-      try {
-        sessionStorage.setItem(USER_KEY, JSON.stringify(user));
-      } catch (_e) { /* ignore */ }
-      return true;
-    } catch (err) {
-      // 401 is handled by api.js which clears the token and fires session-expired
-      _clearSession();
+  async function validateSession(options) {
+    const force = !!(options && options.force);
+    if (!_token) {
+      _validationStatus = 'none';
+      _lastValidationError = null;
       return false;
     }
+
+    if (_validationPromise) {
+      return _validationPromise;
+    }
+
+    if (!force && (_validationStatus === 'valid' || _validationStatus === 'unavailable')) {
+      return _validationStatus === 'valid';
+    }
+
+    _validationStatus = 'validating';
+    _lastValidationAttemptAt = Date.now();
+
+    _validationPromise = (async function () {
+      try {
+        const user = await AnimeWallAPI.auth.me();
+        _user = user;
+        _validationStatus = 'valid';
+        _lastValidationError = null;
+        try {
+          sessionStorage.setItem(USER_KEY, JSON.stringify(user));
+        } catch (_e) { /* ignore */ }
+        _dispatchValidationStateEvent('valid', null);
+        return true;
+      } catch (err) {
+        if (err && err.status === 401) {
+          // 401 is also handled by api.js which clears sessionStorage & fires session-expired
+          _clearSession();
+          _validationStatus = 'invalid';
+          _lastValidationError = err;
+          return false;
+        }
+
+        if (_isTransientValidationError(err)) {
+          // Preserve token and user data across transient network/timeout/5xx failures
+          _validationStatus = 'unavailable';
+          _lastValidationError = err;
+          _dispatchValidationStateEvent('unavailable', err);
+          return false;
+        }
+
+        // Preserve local credentials cleanly on other non-401 unexpected responses
+        _validationStatus = 'unavailable';
+        _lastValidationError = err;
+        _dispatchValidationStateEvent('unavailable', err);
+        return false;
+      } finally {
+        _validationPromise = null;
+      }
+    })();
+
+    return _validationPromise;
+  }
+
+  /**
+   * Safely retry session validation against GET /auth/me.
+   * @returns {Promise<boolean>}
+   */
+  async function retryValidation() {
+    return await validateSession({ force: true });
+  }
+
+  function getValidationStatus() {
+    return _validationStatus;
+  }
+
+  function isValidationUnavailable() {
+    return _validationStatus === 'unavailable';
+  }
+
+  function getValidationError() {
+    return _lastValidationError;
+  }
+
+  function getLastValidationAttemptAt() {
+    return _lastValidationAttemptAt;
   }
 
   /**
@@ -159,15 +261,23 @@ const AnimeWallAuth = (function () {
   // Load any existing session from sessionStorage
   _loadSession();
 
-  // Listen for session-expired events from api.js (fires on 401)
+  // Listen for session-expired events from api.js (fires strictly on HTTP 401)
   window.addEventListener('animewall:session-expired', function () {
     _clearSession();
+    _validationStatus = 'invalid';
+    _validationPromise = null;
     _dispatchAuthChanged();
   });
 
-  // On page load, validate the existing session in the background (non-blocking)
+  // Automatically re-validate a temporarily unavailable session when connectivity returns
+  window.addEventListener('online', function () {
+    if (_token && _validationStatus === 'unavailable') {
+      validateSession({ force: true }).catch(function () { /* handled internally */ });
+    }
+  });
+
+  // On page load, kick off one deduplicated background validation (non-blocking)
   if (_token) {
-    // Fire-and-forget validation
     validateSession().catch(function () { /* already handled */ });
   }
 
@@ -182,6 +292,11 @@ const AnimeWallAuth = (function () {
     login: login,
     logout: logout,
     validateSession: validateSession,
+    retryValidation: retryValidation,
+    getValidationStatus: getValidationStatus,
+    isValidationUnavailable: isValidationUnavailable,
+    getValidationError: getValidationError,
+    getLastValidationAttemptAt: getLastValidationAttemptAt,
     onAuthChange: onAuthChange,
   };
 
