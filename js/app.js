@@ -34,6 +34,38 @@
     searchOpenBtn: document.getElementById('search-open-btn'),
     userProfileBtn: document.getElementById('user-profile-btn'),
 
+    // Auth Modal
+    authModal: document.getElementById('auth-modal'),
+    authModalCloseBtn: document.getElementById('auth-modal-close-btn'),
+    authTabLogin: document.getElementById('auth-tab-login'),
+    authTabRegister: document.getElementById('auth-tab-register'),
+    authLoginForm: document.getElementById('auth-login-form'),
+    authRegisterForm: document.getElementById('auth-register-form'),
+    loginEmail: document.getElementById('login-email'),
+    loginPassword: document.getElementById('login-password'),
+    loginEmailError: document.getElementById('login-email-error'),
+    loginPasswordError: document.getElementById('login-password-error'),
+    loginErrorBanner: document.getElementById('login-error-banner'),
+    loginSubmitBtn: document.getElementById('login-submit-btn'),
+    registerUsername: document.getElementById('register-username'),
+    registerEmail: document.getElementById('register-email'),
+    registerPassword: document.getElementById('register-password'),
+    registerUsernameError: document.getElementById('register-username-error'),
+    registerEmailError: document.getElementById('register-email-error'),
+    registerPasswordError: document.getElementById('register-password-error'),
+    registerErrorBanner: document.getElementById('register-error-banner'),
+    registerSubmitBtn: document.getElementById('register-submit-btn'),
+    authSwitchToRegister: document.getElementById('auth-switch-to-register'),
+    authSwitchToLogin: document.getElementById('auth-switch-to-login'),
+
+    // User Dropdown
+    userDropdown: document.getElementById('user-dropdown'),
+    userDropdownAvatar: document.getElementById('user-dropdown-avatar'),
+    userDropdownName: document.getElementById('user-dropdown-name'),
+    userDropdownEmail: document.getElementById('user-dropdown-email'),
+    userDropdownFavorites: document.getElementById('user-dropdown-favorites'),
+    userDropdownLogout: document.getElementById('user-dropdown-logout'),
+
     // Views
     views: {
       home: document.getElementById('home-view'),
@@ -119,6 +151,12 @@
     renderCategoryPills();
     renderAllViews();
     setupEventListeners();
+    setupAuthEventListeners();
+    if (typeof AnimeWallAuth !== 'undefined' && AnimeWallAuth.getToken()) {
+      AnimeWallAuth.validateSession().then(updateNavAuthState, updateNavAuthState);
+    } else {
+      updateNavAuthState();
+    }
     handleRoute();
   }
 
@@ -1060,9 +1098,14 @@
     // Theme Toggle
     DOM.themeToggleBtn.addEventListener('click', toggleTheme);
 
-    // User Profile Action
-    DOM.userProfileBtn.addEventListener('click', () => {
-      showToast('Curator Profile: AnimeWall Master Archive (2026)', 'info');
+    // User Profile Action — opens auth modal (guest) or dropdown (logged in)
+    DOM.userProfileBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (typeof AnimeWallAuth !== 'undefined' && AnimeWallAuth.isLoggedIn()) {
+        toggleUserDropdown();
+      } else {
+        openAuthModal('login');
+      }
     });
 
     // Modal Close Button & Backdrop
@@ -1140,6 +1183,14 @@
 
       // Escape: Close Modals
       if (e.key === 'Escape') {
+        if (DOM.authModal && DOM.authModal.classList.contains('open')) {
+          closeAuthModal();
+          return;
+        }
+        if (DOM.userDropdown && DOM.userDropdown.style.display === 'block') {
+          closeUserDropdown();
+          return;
+        }
         if (DOM.commandPaletteModal.classList.contains('open')) {
           closeCommandPalette();
           return;
@@ -1210,6 +1261,342 @@
       window._activeFilterClears[idx]();
       renderExploreGallery();
     }
+  }
+
+  // ========================================================================
+  // Authentication Modal & User Dropdown Controller
+  // ========================================================================
+
+  function openAuthModal(tab) {
+    const targetTab = tab || 'login';
+    switchAuthTab(targetTab);
+    clearAuthErrors();
+    DOM.authModal.classList.add('open');
+    DOM.authModal.setAttribute('aria-hidden', 'false');
+    document.body.style.overflow = 'hidden';
+    // Focus the first input
+    if (targetTab === 'login') {
+      DOM.loginEmail.focus();
+    } else {
+      DOM.registerUsername.focus();
+    }
+  }
+
+  function closeAuthModal() {
+    DOM.authModal.classList.remove('open');
+    DOM.authModal.setAttribute('aria-hidden', 'true');
+    if (!DOM.modal.classList.contains('open')) {
+      document.body.style.overflow = '';
+    }
+    clearAuthErrors();
+  }
+
+  function switchAuthTab(tab) {
+    if (tab === 'login') {
+      DOM.authTabLogin.classList.add('active');
+      DOM.authTabRegister.classList.remove('active');
+      DOM.authLoginForm.style.display = '';
+      DOM.authRegisterForm.style.display = 'none';
+    } else {
+      DOM.authTabLogin.classList.remove('active');
+      DOM.authTabRegister.classList.add('active');
+      DOM.authLoginForm.style.display = 'none';
+      DOM.authRegisterForm.style.display = '';
+    }
+    clearAuthErrors();
+  }
+
+  function clearAuthErrors() {
+    // Clear all error fields using textContent (safe against XSS)
+    var errorEls = [
+      DOM.loginEmailError, DOM.loginPasswordError,
+      DOM.registerUsernameError, DOM.registerEmailError, DOM.registerPasswordError,
+    ];
+    errorEls.forEach(function (el) {
+      if (el) el.textContent = '';
+    });
+    // Clear error banners
+    if (DOM.loginErrorBanner) {
+      DOM.loginErrorBanner.textContent = '';
+      DOM.loginErrorBanner.style.display = 'none';
+    }
+    if (DOM.registerErrorBanner) {
+      DOM.registerErrorBanner.textContent = '';
+      DOM.registerErrorBanner.style.display = 'none';
+    }
+    // Remove error class from inputs
+    var inputs = [
+      DOM.loginEmail, DOM.loginPassword,
+      DOM.registerUsername, DOM.registerEmail, DOM.registerPassword,
+    ];
+    inputs.forEach(function (el) {
+      if (el) el.classList.remove('error');
+    });
+  }
+
+  function setAuthSubmitting(formType, loading) {
+    var btn = formType === 'login' ? DOM.loginSubmitBtn : DOM.registerSubmitBtn;
+    if (!btn) return;
+    btn.disabled = loading;
+    var textEl = btn.querySelector('.auth-submit-text');
+    var spinnerEl = btn.querySelector('.auth-submit-spinner');
+    if (textEl) textEl.style.opacity = loading ? '0' : '1';
+    if (spinnerEl) spinnerEl.style.display = loading ? 'flex' : 'none';
+  }
+
+  function showAuthFieldError(fieldEl, errorEl, message) {
+    if (fieldEl) fieldEl.classList.add('error');
+    if (errorEl) errorEl.textContent = message;
+  }
+
+  function showAuthBannerError(bannerEl, message) {
+    if (!bannerEl) return;
+    bannerEl.textContent = message;
+    bannerEl.style.display = 'block';
+  }
+
+  /**
+   * Parse backend validation errors and assign to the correct field.
+   * Backend 422 shape: { error: { details: [{ field, message, code }] } }
+   */
+  function handleAuthValidationErrors(err, formType) {
+    if (err.status === 422 && err.details && Array.isArray(err.details)) {
+      err.details.forEach(function (detail) {
+        var field = detail.field || '';
+        var msg = detail.message || 'Invalid value.';
+        if (formType === 'login') {
+          if (field.indexOf('email') !== -1) {
+            showAuthFieldError(DOM.loginEmail, DOM.loginEmailError, msg);
+          } else if (field.indexOf('password') !== -1) {
+            showAuthFieldError(DOM.loginPassword, DOM.loginPasswordError, msg);
+          } else {
+            showAuthBannerError(DOM.loginErrorBanner, msg);
+          }
+        } else {
+          if (field.indexOf('username') !== -1) {
+            showAuthFieldError(DOM.registerUsername, DOM.registerUsernameError, msg);
+          } else if (field.indexOf('email') !== -1) {
+            showAuthFieldError(DOM.registerEmail, DOM.registerEmailError, msg);
+          } else if (field.indexOf('password') !== -1) {
+            showAuthFieldError(DOM.registerPassword, DOM.registerPasswordError, msg);
+          } else {
+            showAuthBannerError(DOM.registerErrorBanner, msg);
+          }
+        }
+      });
+      return;
+    }
+    // General error (401, 409, etc.)
+    var bannerEl = formType === 'login' ? DOM.loginErrorBanner : DOM.registerErrorBanner;
+    showAuthBannerError(bannerEl, err.message || 'An unexpected error occurred.');
+  }
+
+  async function handleLoginSubmit(e) {
+    e.preventDefault();
+    clearAuthErrors();
+
+    var email = DOM.loginEmail.value.trim();
+    var password = DOM.loginPassword.value;
+
+    // Client-side validation
+    if (!email) {
+      showAuthFieldError(DOM.loginEmail, DOM.loginEmailError, 'Email is required.');
+      return;
+    }
+    if (!password) {
+      showAuthFieldError(DOM.loginPassword, DOM.loginPasswordError, 'Password is required.');
+      return;
+    }
+
+    setAuthSubmitting('login', true);
+    try {
+      var result = await AnimeWallAuth.login({ email: email, password: password });
+      closeAuthModal();
+      showToast('Welcome back, ' + (result.user.username || 'Curator') + '!', 'success');
+    } catch (err) {
+      handleAuthValidationErrors(err, 'login');
+    } finally {
+      setAuthSubmitting('login', false);
+    }
+  }
+
+  async function handleRegisterSubmit(e) {
+    e.preventDefault();
+    clearAuthErrors();
+
+    var username = DOM.registerUsername.value.trim();
+    var email = DOM.registerEmail.value.trim();
+    var password = DOM.registerPassword.value;
+
+    // Client-side validation
+    var hasError = false;
+    if (!username || username.length < 3) {
+      showAuthFieldError(DOM.registerUsername, DOM.registerUsernameError, 'Username must be at least 3 characters.');
+      hasError = true;
+    } else if (!/^[a-zA-Z0-9_]+$/.test(username)) {
+      showAuthFieldError(DOM.registerUsername, DOM.registerUsernameError, 'Only letters, numbers and underscores allowed.');
+      hasError = true;
+    }
+    if (!email) {
+      showAuthFieldError(DOM.registerEmail, DOM.registerEmailError, 'Email is required.');
+      hasError = true;
+    }
+    if (!password || password.length < 12) {
+      showAuthFieldError(DOM.registerPassword, DOM.registerPasswordError, 'Password must be at least 12 characters.');
+      hasError = true;
+    }
+    if (hasError) return;
+
+    setAuthSubmitting('register', true);
+    try {
+      var result = await AnimeWallAuth.register({ username: username, email: email, password: password });
+      closeAuthModal();
+      showToast('Account created! Welcome, ' + (result.user.username || 'Curator') + '!', 'success');
+    } catch (err) {
+      handleAuthValidationErrors(err, 'register');
+    } finally {
+      setAuthSubmitting('register', false);
+    }
+  }
+
+  // User dropdown
+  function toggleUserDropdown() {
+    if (!DOM.userDropdown) return;
+    var isOpen = DOM.userDropdown.style.display !== 'none';
+    if (isOpen) {
+      closeUserDropdown();
+    } else {
+      openUserDropdown();
+    }
+  }
+
+  function openUserDropdown() {
+    if (!DOM.userDropdown) return;
+    var user = AnimeWallAuth.getUser();
+    if (!user) return;
+
+    // Populate using textContent (safe, no XSS)
+    if (DOM.userDropdownAvatar) {
+      DOM.userDropdownAvatar.textContent = (user.username || 'U').charAt(0).toUpperCase();
+    }
+    if (DOM.userDropdownName) {
+      DOM.userDropdownName.textContent = user.username || 'User';
+    }
+    if (DOM.userDropdownEmail) {
+      DOM.userDropdownEmail.textContent = user.email || '';
+    }
+
+    DOM.userDropdown.style.display = 'block';
+  }
+
+  function closeUserDropdown() {
+    if (DOM.userDropdown) {
+      DOM.userDropdown.style.display = 'none';
+    }
+  }
+
+  /**
+   * Update the navbar to reflect auth state.
+   * Logged in: show avatar initial inside the user button.
+   * Logged out: show default user icon SVG.
+   */
+  function updateNavAuthState() {
+    if (typeof AnimeWallAuth === 'undefined' || !DOM.userProfileBtn) return;
+
+    if (AnimeWallAuth.isLoggedIn()) {
+      var user = AnimeWallAuth.getUser();
+      var initial = (user && user.username) ? user.username.charAt(0).toUpperCase() : 'U';
+      var avatarSpan = document.createElement('span');
+      avatarSpan.className = 'nav-avatar-initial';
+      avatarSpan.textContent = initial;
+      DOM.userProfileBtn.textContent = '';
+      DOM.userProfileBtn.appendChild(avatarSpan);
+      DOM.userProfileBtn.setAttribute('title', 'Account: ' + (user ? user.username : 'User'));
+    } else {
+      DOM.userProfileBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>';
+      DOM.userProfileBtn.setAttribute('title', 'Login / Register');
+      closeUserDropdown();
+    }
+  }
+
+  function setupAuthEventListeners() {
+    // Auth modal close
+    if (DOM.authModalCloseBtn) {
+      DOM.authModalCloseBtn.addEventListener('click', closeAuthModal);
+    }
+    if (DOM.authModal) {
+      DOM.authModal.addEventListener('click', function (e) {
+        if (e.target === DOM.authModal) closeAuthModal();
+      });
+    }
+
+    // Tab switching
+    if (DOM.authTabLogin) {
+      DOM.authTabLogin.addEventListener('click', function () { switchAuthTab('login'); });
+    }
+    if (DOM.authTabRegister) {
+      DOM.authTabRegister.addEventListener('click', function () { switchAuthTab('register'); });
+    }
+    if (DOM.authSwitchToRegister) {
+      DOM.authSwitchToRegister.addEventListener('click', function () { switchAuthTab('register'); });
+    }
+    if (DOM.authSwitchToLogin) {
+      DOM.authSwitchToLogin.addEventListener('click', function () { switchAuthTab('login'); });
+    }
+
+    // Form submissions
+    if (DOM.authLoginForm) {
+      DOM.authLoginForm.addEventListener('submit', handleLoginSubmit);
+    }
+    if (DOM.authRegisterForm) {
+      DOM.authRegisterForm.addEventListener('submit', handleRegisterSubmit);
+    }
+
+    // User dropdown
+    if (DOM.userDropdownLogout) {
+      DOM.userDropdownLogout.addEventListener('click', async function () {
+        closeUserDropdown();
+        try {
+          await AnimeWallAuth.logout();
+        } catch (_e) { /* handled internally */ }
+        showToast('Logged out successfully.', 'info');
+      });
+    }
+    if (DOM.userDropdownFavorites) {
+      DOM.userDropdownFavorites.addEventListener('click', function () {
+        closeUserDropdown();
+      });
+    }
+
+    // Close user dropdown when clicking outside
+    document.addEventListener('click', function (e) {
+      if (DOM.userDropdown && DOM.userDropdown.style.display !== 'none') {
+        if (!DOM.userDropdown.contains(e.target) && e.target !== DOM.userProfileBtn && !DOM.userProfileBtn.contains(e.target)) {
+          closeUserDropdown();
+        }
+      }
+    });
+
+    // Listen for auth state changes
+    if (typeof AnimeWallAuth !== 'undefined') {
+      AnimeWallAuth.onAuthChange(function () {
+        updateNavAuthState();
+      });
+    }
+
+    // Listen for session expired
+    var lastSessionExpiredToastAt = 0;
+    window.addEventListener('animewall:session-expired', function () {
+      var now = Date.now();
+      var isAuthModalOpen = DOM.authModal && DOM.authModal.classList.contains('open');
+      if (!isAuthModalOpen && now - lastSessionExpiredToastAt > 1500) {
+        lastSessionExpiredToastAt = now;
+        showToast('Session expired. Please log in again.', 'info');
+      }
+      updateNavAuthState();
+    });
+
+    // ESC to close auth modal and user dropdown is handled in setupEventListeners() keydown handler
   }
 
   // Export Public API to Window for Inline HTML Handlers
