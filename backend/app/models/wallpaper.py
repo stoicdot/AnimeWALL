@@ -38,6 +38,10 @@ class Wallpaper(Base, TimestampMixin):
             name="valid_orientation",
         ),
         CheckConstraint(
+            "submission_status IN ('pending', 'approved', 'rejected')",
+            name="valid_submission_status",
+        ),
+        CheckConstraint(
             "download_count >= 0 AND favorite_count >= 0 "
             "AND view_count >= 0",
             name="nonnegative_counters",
@@ -208,6 +212,23 @@ class Wallpaper(Base, TimestampMixin):
         nullable=True,
     )
 
+    submission_status: Mapped[str] = mapped_column(
+        String(16),
+        default="pending",
+        server_default=text("'pending'"),
+        nullable=False,
+        index=True,
+    )
+
+    moderated_by: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    moderated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    moderation_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     storage_cleanup_pending: Mapped[bool] = mapped_column(
         Boolean,
         default=False,
@@ -220,7 +241,7 @@ class Wallpaper(Base, TimestampMixin):
     )
 
     creator: Mapped["User | None"] = relationship(
-        back_populates="wallpapers",
+        back_populates="wallpapers", foreign_keys=[created_by],
     )
     assets: Mapped[list["WallpaperAsset"]] = relationship(
         back_populates="wallpaper"

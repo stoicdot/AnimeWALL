@@ -13,7 +13,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&family=Noto+Serif+JP:wght@400;500;600;700&display=swap" rel="stylesheet">
   
   <!-- Stylesheet -->
-  <link rel="stylesheet" href="css/styles.css">
+  <link rel="stylesheet" href="css/styles.css?v=5.3">
 </head>
 <body>
 
@@ -181,16 +181,22 @@
             </div>
 
             <!-- Right Hero Cinematic Visual Frame -->
-            <div class="hero-visual-frame">
+            <div class="hero-visual-frame" id="home-hero-frame">
               <img 
-                src="https://images.unsplash.com/photo-1503899036084-c55cdd92da26?auto=format&fit=crop&w=1600&q=85" 
-                alt="Twilight Over Shinjuku Crossing Anime Aesthetic Landscape" 
+                src="" 
+                alt="Curated Anime Aesthetic Wallpaper" 
                 class="hero-img"
+                id="home-hero-img"
                 loading="eager"
+                style="display:none;"
               >
+              <div class="hero-visual-placeholder" id="home-hero-placeholder">
+                <div class="hanko-stamp hero-placeholder-stamp" aria-hidden="true">壁</div>
+                <span class="hero-placeholder-label">AnimeWall Curated Archive</span>
+              </div>
               <div class="hero-artwork-attribution">
                 <div class="hanko-mini">印</div>
-                <span>Curated: Twilight Over Shinjuku — 4K Ultra HD</span>
+                <span id="home-hero-attribution">Curated Gallery — Loading preview...</span>
               </div>
             </div>
           </div>
@@ -198,7 +204,7 @@
           <!-- Micro Stats Strip -->
           <div class="stats-strip">
             <div class="stat-item">
-              <span class="stat-number">4,800+</span>
+              <span class="stat-number" id="stat-wallpapers-count">—</span>
               <span class="stat-label">Master Wallpapers</span>
             </div>
             <div class="stat-item">
@@ -206,7 +212,7 @@
               <span class="stat-label">Lossless Resolutions</span>
             </div>
             <div class="stat-item">
-              <span class="stat-number">8 Styles</span>
+              <span class="stat-number" id="stat-categories-count">—</span>
               <span class="stat-label">Aesthetic Categories</span>
             </div>
             <div class="stat-item">
@@ -476,9 +482,9 @@
               <div class="custom-select-wrap">
                 <select id="filter-orientation-select" class="filter-select" aria-label="Filter by Orientation">
                   <option value="All">All Orientations</option>
-                  <option value="Landscape">Landscape (16:9)</option>
-                  <option value="Portrait">Portrait (Mobile)</option>
-                  <option value="Ultrawide">Ultrawide (21:9)</option>
+                  <option value="landscape">Landscape (16:9)</option>
+                  <option value="portrait">Portrait (Mobile)</option>
+                  <option value="ultrawide">Ultrawide (21:9)</option>
                 </select>
                 <span class="select-arrow">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
@@ -491,6 +497,7 @@
               <select id="filter-sort-select" class="filter-select" aria-label="Sort Wallpapers">
                 <option value="popular">Sort: Popular This Week</option>
                 <option value="latest">Sort: Latest Uploads</option>
+                <option value="trending">Sort: Trending Now</option>
                 <option value="likes">Sort: Most Liked</option>
                 <option value="downloads">Sort: Most Downloaded</option>
               </select>
@@ -505,7 +512,7 @@
             <div class="active-tags-list" id="active-tags-list">
               <!-- Active filter tag pills inserted here -->
             </div>
-            <div style="display:flex; align-items:center; gap:1rem;">
+            <div class="active-filters-summary">
               <span id="active-results-counter" style="color:var(--text-secondary); font-size:0.8125rem;">Showing wallpapers</span>
               <button class="clear-all-btn" id="clear-all-filters-btn">Clear All Filters</button>
             </div>
@@ -513,8 +520,16 @@
         </div>
 
         <!-- Explore Masonry Gallery -->
-        <div class="masonry-gallery" id="explore-masonry-gallery" style="margin-top: 1.5rem; margin-bottom: 5rem;">
+        <div class="masonry-gallery" id="explore-masonry-gallery" style="margin-top: 1.5rem; margin-bottom: 2.5rem;">
           <!-- Wallpapers rendered dynamically -->
+        </div>
+
+        <!-- Pagination / Load More Container -->
+        <div class="explore-pagination-wrap" id="explore-pagination-wrap" style="display:none;">
+          <button type="button" class="btn-secondary load-more-btn" id="explore-load-more-btn">
+            <span class="load-more-text">Load More Wallpapers</span>
+            <span class="load-more-spinner" style="display:none;" aria-hidden="true"></span>
+          </button>
         </div>
 
         <!-- Empty State Container -->
@@ -579,6 +594,55 @@
       </div>
     </div>
 
+    <!-- ========================================== -->
+    <!-- VIEW: COLLECTION DETAIL                    -->
+    <!-- ========================================== -->
+    <div id="collection-detail-view" class="view-section">
+      <div class="container section-pad">
+        <div class="collection-detail-nav">
+          <button type="button" class="filter-pill" id="collection-back-btn">
+            <i data-lucide="arrow-left" style="width:16px; height:16px;"></i> Back to Collections
+          </button>
+          <span class="collection-detail-breadcrumb" id="collection-detail-breadcrumb">特集 / Collection</span>
+        </div>
+
+        <div id="collection-detail-hero" class="collection-detail-hero">
+          <div id="collection-detail-cover-wrap" class="collection-detail-cover">
+            <img id="collection-detail-cover-img" src="" alt="" hidden>
+            <div id="collection-detail-cover-fallback" class="collection-detail-cover-fallback">
+              <span id="collection-detail-kanji-stamp" class="collection-detail-kanji-stamp">特集</span>
+            </div>
+            <span id="collection-detail-demo-badge" class="demo-preview-badge" hidden>Demo Preview</span>
+          </div>
+
+          <div class="collection-detail-meta">
+            <div class="section-label-group">
+              <span class="section-label" id="collection-detail-kanji-label">特集 — COLLECTION</span>
+              <span class="collection-count-badge" id="collection-detail-count">0 Artworks</span>
+            </div>
+            <h1 class="collection-detail-title" id="collection-detail-title">Loading Collection...</h1>
+            <p class="collection-detail-subtitle" id="collection-detail-subtitle"></p>
+            <p class="collection-detail-desc" id="collection-detail-desc"></p>
+
+            <div class="collection-curator-note" id="collection-detail-note-box" hidden>
+              <span class="collection-curator-note-label">Curator Note</span>
+              <p id="collection-detail-note"></p>
+            </div>
+
+            <div class="demo-preview-notice" id="collection-detail-demo-notice" hidden>
+              Visual Preview Collection — Demo Assets. Live archive collections appear first and support backend download, favorite, and view tracking.
+            </div>
+          </div>
+        </div>
+
+        <div id="collection-detail-state"></div>
+
+        <div class="masonry-gallery" id="collection-detail-gallery">
+          <!-- Dynamically populated -->
+        </div>
+      </div>
+    </div>
+
     <!-- ------------------------------------------------------------------
          VIEW 5: FAVORITES PAGE
          ------------------------------------------------------------------ -->
@@ -595,8 +659,8 @@
               Your personal library of saved anime wallpapers, stored locally on your device.
             </p>
           </div>
-          <div style="display:flex; gap:0.75rem;">
-            <button class="btn-secondary" id="fav-download-all-btn" style="display:none;" onclick="window.AnimeApp.downloadAllFavorites();">
+          <div class="favorites-actions-group" id="favorites-actions-group">
+            <button type="button" class="btn-secondary" id="fav-download-all-btn" style="display:none;" onclick="window.AnimeApp.downloadAllFavorites();">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px;">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                 <polyline points="7 10 12 15 17 10"></polyline>
@@ -604,11 +668,30 @@
               </svg>
               <span>Download All</span>
             </button>
-            <button class="btn-secondary" id="fav-clear-all-btn" style="display:none;" onclick="window.AnimeApp.clearAllFavorites();">
+            <button type="button" class="btn-secondary" id="fav-clear-all-btn" style="display:none;" onclick="window.AnimeApp.clearAllFavorites();">
               <span>Clear Saved</span>
             </button>
           </div>
         </div>
+
+        <!-- Guest Login-to-Sync Prompt -->
+        <div class="fav-sync-banner" id="fav-sync-banner" hidden>
+          <div class="fav-sync-banner-text">
+            <span class="fav-sync-banner-kanji" aria-hidden="true">同</span>
+            <div>
+              <h2 class="fav-sync-banner-title">Sync Your Saved Wallpapers Across Devices</h2>
+              <p class="fav-sync-banner-desc" id="fav-sync-banner-desc">
+                You are browsing as a guest. Log in or create an account to save your favorite live wallpapers to the cloud automatically.
+              </p>
+            </div>
+          </div>
+          <div class="fav-sync-banner-actions">
+            <button type="button" class="btn-primary" id="fav-login-sync-btn">Login to Sync</button>
+          </div>
+        </div>
+
+        <!-- Favorites Loading / Error State -->
+        <div id="favorites-state-panel" hidden></div>
 
         <!-- Favorites Masonry Gallery -->
         <div class="masonry-gallery" id="favorites-masonry-gallery">
@@ -696,6 +779,257 @@
             </a>
           </div>
         </div>
+
+        <!-- People Behind AnimeWall: Credits & Acknowledgements -->
+        <section class="about-credits-section" id="credits-section" aria-labelledby="about-credits-heading">
+          <div class="section-header" style="margin-bottom: 1.75rem;">
+            <div class="section-label-group">
+              <span class="section-label">People Behind AnimeWall</span>
+              <span class="section-kanji-tag">制作者 — CREDITS &amp; ACKNOWLEDGEMENTS</span>
+            </div>
+            <h2 class="section-title" id="about-credits-heading" style="font-size:2rem;">Credits &amp; Acknowledgements</h2>
+            <p class="section-description">
+              AnimeWall is built with dedication to minimalist visual design, engineering craft, and thoughtful community support.
+            </p>
+          </div>
+
+          <div class="about-credits-grid">
+            <!-- Primary Founder & Developer Card -->
+            <article class="credit-card credit-card-founder" aria-labelledby="founder-credit-name">
+              <div class="credit-role-bar">
+                <span class="credit-role-badge is-primary">Founder &amp; Developer of AnimeWall</span>
+                <span class="credit-brand-tag">Stoicdot</span>
+              </div>
+
+              <div class="credit-profile-header">
+                <div class="credit-avatar-seal" aria-hidden="true">主</div>
+                <div class="credit-identity">
+                  <h3 class="credit-name" id="founder-credit-name">Anuj Bisht</h3>
+                  <p class="credit-handle">@stoicdot · India</p>
+                </div>
+              </div>
+
+              <p class="credit-bio">
+                Founder, creator, and lead developer behind AnimeWall’s Japanese-inspired minimalist aesthetic, art curation workflow, and full-stack gallery architecture.
+              </p>
+
+              <div class="credit-links-row" aria-label="Anuj Bisht Official Profiles">
+                <a href="https://github.com/stoicdot" target="_blank" rel="noopener noreferrer" class="credit-link-pill" aria-label="Anuj Bisht on GitHub">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path>
+                  </svg>
+                  <span>GitHub</span>
+                </a>
+
+                <a href="https://www.linkedin.com/in/anuj-bisht-87a1b942a/" target="_blank" rel="noopener noreferrer" class="credit-link-pill" aria-label="Anuj Bisht on LinkedIn">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-2-2 2 2 0 0 0-2 2v7h-4v-7a6 6 0 0 1 6-6z"></path>
+                    <rect x="2" y="9" width="4" height="12"></rect>
+                    <circle cx="4" cy="4" r="2"></circle>
+                  </svg>
+                  <span>LinkedIn</span>
+                </a>
+              </div>
+            </article>
+
+            <!-- Project Support / Special Thanks Card -->
+            <aside class="credit-card credit-card-support" aria-labelledby="support-credit-name">
+              <div class="credit-role-bar">
+                <span class="credit-role-badge">Project Support · Special Thanks</span>
+              </div>
+
+              <div class="credit-profile-header">
+                <div class="credit-avatar-seal is-support" aria-hidden="true">謝</div>
+                <div class="credit-identity">
+                  <h3 class="credit-name" id="support-credit-name">Karan Singh</h3>
+                  <p class="credit-handle">Project Support / Special Thanks</p>
+                </div>
+              </div>
+
+              <p class="credit-bio">
+                Special thanks to Karan Singh for project support and encouragement during AnimeWall’s development journey.
+              </p>
+
+              <div class="credit-links-row" aria-label="Karan Singh Profile">
+                <a href="https://www.linkedin.com/in/karan-singh-7580a3415/" target="_blank" rel="noopener noreferrer" class="credit-link-pill" aria-label="Karan Singh on LinkedIn">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-2-2 2 2 0 0 0-2 2v7h-4v-7a6 6 0 0 1 6-6z"></path>
+                    <rect x="2" y="9" width="4" height="12"></rect>
+                    <circle cx="4" cy="4" r="2"></circle>
+                  </svg>
+                  <span>LinkedIn</span>
+                </a>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- Creator Social Links & Contact Grid -->
+        <div class="about-connect-grid">
+          <!-- Official Social Links Section -->
+          <section class="about-connect-card" aria-labelledby="about-socials-heading">
+            <div class="section-label-group">
+              <span class="section-label">Official Channels</span>
+              <span class="section-kanji-tag">繋がり — SOCIAL LINKS</span>
+            </div>
+            <h2 class="about-connect-title" id="about-socials-heading">Connect with AnimeWall</h2>
+            <p class="about-connect-desc">
+              Founded and curated by <strong>Stoicdot</strong> in India. Follow the official AnimeWall channels for curated drops, edits, and gallery updates.
+            </p>
+
+            <div class="social-links-grid">
+              <a href="https://www.tiktok.com/@zxz.amv" target="_blank" rel="noopener noreferrer" class="social-link-card" aria-label="AnimeWall on TikTok (@zxz.amv)">
+                <span class="social-link-icon">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M9 12a4 4 0 1 0 4 4V4a5 5 0 0 0 5 5"></path>
+                  </svg>
+                </span>
+                <span class="social-link-meta">
+                  <span class="social-link-platform">TikTok</span>
+                  <span class="social-link-handle">@zxz.amv</span>
+                </span>
+                <svg class="social-link-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="7" y1="17" x2="17" y2="7"></line>
+                  <polyline points="7 7 17 7 17 17"></polyline>
+                </svg>
+              </a>
+
+              <a href="https://www.instagram.com/stoic.dot/" target="_blank" rel="noopener noreferrer" class="social-link-card" aria-label="Stoicdot on Instagram (@stoic.dot)">
+                <span class="social-link-icon">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="2" y="2" width="20" height="20" rx="5" ry="5"></rect>
+                    <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"></path>
+                    <line x1="17.5" y1="6.5" x2="17.51" y2="6.5"></line>
+                  </svg>
+                </span>
+                <span class="social-link-meta">
+                  <span class="social-link-platform">Instagram</span>
+                  <span class="social-link-handle">@stoic.dot</span>
+                </span>
+                <svg class="social-link-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="7" y1="17" x2="17" y2="7"></line>
+                  <polyline points="7 7 17 7 17 17"></polyline>
+                </svg>
+              </a>
+
+              <a href="https://www.youtube.com/@zexzamv" target="_blank" rel="noopener noreferrer" class="social-link-card" aria-label="AnimeWall on YouTube (@zexzamv)">
+                <span class="social-link-icon">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M22.54 6.42a2.78 2.78 0 0 0-1.94-2C18.88 4 12 4 12 4s-6.88 0-8.6.46a2.78 2.78 0 0 0-1.94 2A29 29 0 0 0 1 11.75a29 29 0 0 0 .46 5.33A2.78 2.78 0 0 0 3.4 19c1.72.46 8.6.46 8.6.46s6.88 0 8.6-.46a2.78 2.78 0 0 0 1.94-2 29 29 0 0 0 .46-5.25 29 29 0 0 0-.46-5.33z"></path>
+                    <polygon points="9.75 15.02 15.5 11.75 9.75 8.48 9.75 15.02"></polygon>
+                  </svg>
+                </span>
+                <span class="social-link-meta">
+                  <span class="social-link-platform">YouTube</span>
+                  <span class="social-link-handle">@zexzamv</span>
+                </span>
+                <svg class="social-link-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="7" y1="17" x2="17" y2="7"></line>
+                  <polyline points="7 7 17 7 17 17"></polyline>
+                </svg>
+              </a>
+
+              <a href="https://t.me/zexzamv" target="_blank" rel="noopener noreferrer" class="social-link-card" aria-label="AnimeWall Telegram Channel (t.me/zexzamv)">
+                <span class="social-link-icon">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M22 2L11 13"></path>
+                    <path d="M22 2L15 22L11 13L2 9L22 2Z"></path>
+                  </svg>
+                </span>
+                <span class="social-link-meta">
+                  <span class="social-link-platform">Telegram Channel</span>
+                  <span class="social-link-handle">t.me/zexzamv</span>
+                </span>
+                <svg class="social-link-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="7" y1="17" x2="17" y2="7"></line>
+                  <polyline points="7 7 17 7 17 17"></polyline>
+                </svg>
+              </a>
+
+              <a href="https://t.me/Zxzamv" target="_blank" rel="noopener noreferrer" class="social-link-card" aria-label="Stoicdot Telegram DM (t.me/Zxzamv)">
+                <span class="social-link-icon">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+                  </svg>
+                </span>
+                <span class="social-link-meta">
+                  <span class="social-link-platform">Telegram DM</span>
+                  <span class="social-link-handle">t.me/Zxzamv</span>
+                </span>
+                <svg class="social-link-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="7" y1="17" x2="17" y2="7"></line>
+                  <polyline points="7 7 17 7 17 17"></polyline>
+                </svg>
+              </a>
+            </div>
+          </section>
+
+          <!-- Official Contact Section -->
+          <section class="about-connect-card about-contact-card" id="contact-section" aria-labelledby="about-contact-heading">
+            <div class="section-label-group">
+              <span class="section-label">Direct Inquiries</span>
+              <span class="section-kanji-tag">連絡 — CONTACT</span>
+            </div>
+            <h2 class="about-connect-title" id="about-contact-heading">Contact AnimeWall</h2>
+            <p class="about-connect-desc">
+              For curatorial questions, artist attribution, or general inquiries, reach out directly by email or via Telegram DM.
+            </p>
+
+            <div class="contact-details-list">
+              <a href="mailto:animewall.contact@gmail.com" class="contact-detail-item contact-detail-link">
+                <span class="social-link-icon">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="2" y="4" width="20" height="16" rx="2"></rect>
+                    <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"></path>
+                  </svg>
+                </span>
+                <span class="contact-detail-meta">
+                  <span class="contact-detail-label">Official Email</span>
+                  <span class="contact-detail-value">animewall.contact@gmail.com</span>
+                </span>
+              </a>
+
+              <div class="contact-detail-item">
+                <span class="social-link-icon">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+                    <circle cx="12" cy="7" r="4"></circle>
+                  </svg>
+                </span>
+                <span class="contact-detail-meta">
+                  <span class="contact-detail-label">Creator / Founder</span>
+                  <span class="contact-detail-value">Anuj Bisht (Stoicdot)</span>
+                </span>
+              </div>
+
+              <div class="contact-detail-item">
+                <span class="social-link-icon">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+                    <circle cx="12" cy="10" r="3"></circle>
+                  </svg>
+                </span>
+                <span class="contact-detail-meta">
+                  <span class="contact-detail-label">Country</span>
+                  <span class="contact-detail-value">India</span>
+                </span>
+              </div>
+            </div>
+
+            <div class="about-contact-actions">
+              <a href="mailto:animewall.contact@gmail.com" class="btn-primary">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px;" aria-hidden="true">
+                  <rect x="2" y="4" width="20" height="16" rx="2"></rect>
+                  <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"></path>
+                </svg>
+                <span>Send Email</span>
+              </a>
+              <a href="https://t.me/Zxzamv" target="_blank" rel="noopener noreferrer" class="btn-secondary">
+                <span>Message on Telegram</span>
+              </a>
+            </div>
+          </section>
+        </div>
       </div>
     </div>
 
@@ -725,7 +1059,9 @@
 
       <!-- Modal Body Scroll Area -->
       <div class="modal-body-scroll">
-        <div class="modal-detail-grid">
+        <div id="modal-state-panel" class="modal-state-panel" hidden></div>
+
+        <div class="modal-detail-grid" id="modal-detail-grid">
           <!-- Left: High-Res Preview Stage -->
           <div class="modal-preview-stage">
             <img id="modal-preview-img" src="" alt="Wallpaper Preview" class="modal-preview-img">
@@ -791,10 +1127,7 @@
             <div class="modal-actions-box">
               <div class="download-options-group">
                 <select id="modal-download-res-select" class="res-picker-select" aria-label="Select Download Resolution">
-                  <option value="original">Master 4K Ultra HD</option>
-                  <option value="2k">2K QHD (2560 x 1440)</option>
-                  <option value="1080p">Full HD (1920 x 1080)</option>
-                  <option value="mobile">Mobile Crop (9:16)</option>
+                  <!-- Populated dynamically from wallpaper assets -->
                 </select>
                 <button class="download-main-btn" id="modal-download-btn" onclick="window.AnimeApp.triggerWallpaperDownload();">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:18px;height:18px;">
@@ -844,10 +1177,10 @@
   <!-- ======================================================================
        QUICK SEARCH COMMAND PALETTE (Ctrl + K)
        ====================================================================== -->
-  <div class="command-palette-backdrop" id="command-palette-modal">
-    <div class="command-palette-box">
+  <div class="command-palette-backdrop" id="command-palette-modal" aria-hidden="true">
+    <div class="command-palette-box" role="dialog" aria-modal="true" aria-label="Quick Search Command Palette">
       <div class="command-input-row">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <circle cx="11" cy="11" r="8"></circle>
           <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
         </svg>
@@ -855,15 +1188,172 @@
           type="text" 
           id="command-palette-input" 
           class="command-input" 
-          placeholder="Search by aesthetic, anime, artist, or collection..."
+          placeholder="Search wallpapers by title, aesthetic, anime, or jump to a page..."
+          aria-label="Search wallpapers and navigation shortcuts"
           autocomplete="off"
         >
         <span class="key-hint">ESC to close</span>
       </div>
-      <div class="command-results-list" id="command-results-list">
+      <div class="command-results-list" id="command-results-list" role="listbox" aria-label="Search Results">
         <!-- Live search results rendered here -->
       </div>
     </div>
+  </div>
+
+  <!-- ======================================================================
+       AUTHENTICATION MODAL (Login / Register)
+       ====================================================================== -->
+  <div class="auth-modal-backdrop" id="auth-modal" aria-hidden="true">
+    <div class="auth-modal-container" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+      <!-- Header -->
+      <div class="auth-modal-header">
+        <div class="auth-modal-title-row">
+          <div class="hanko-stamp">壁</div>
+          <h2 class="auth-modal-title" id="auth-modal-title">Welcome to AnimeWall</h2>
+        </div>
+        <button class="modal-close-btn" id="auth-modal-close-btn" aria-label="Close Authentication Dialog">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:20px;height:20px;">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Tab Switcher -->
+      <div class="auth-tabs">
+        <button class="auth-tab active" id="auth-tab-login" data-auth-tab="login">Login</button>
+        <button class="auth-tab" id="auth-tab-register" data-auth-tab="register">Register</button>
+      </div>
+
+      <!-- Login Form -->
+      <form class="auth-form" id="auth-login-form" autocomplete="on">
+        <div class="auth-form-group">
+          <label class="auth-label" for="login-email">Email Address</label>
+          <input
+            type="email"
+            id="login-email"
+            class="auth-input"
+            placeholder="you@example.com"
+            required
+            autocomplete="email"
+          >
+          <span class="auth-field-error" id="login-email-error"></span>
+        </div>
+        <div class="auth-form-group">
+          <label class="auth-label" for="login-password">Password</label>
+          <input
+            type="password"
+            id="login-password"
+            class="auth-input"
+            placeholder="Enter your password"
+            required
+            autocomplete="current-password"
+          >
+          <span class="auth-field-error" id="login-password-error"></span>
+        </div>
+        <div class="auth-error-banner" id="login-error-banner" style="display:none;"></div>
+        <button type="submit" class="btn-primary auth-submit-btn" id="login-submit-btn">
+          <span class="auth-submit-text">Login</span>
+          <span class="auth-submit-spinner" style="display:none;">
+            <svg class="auth-spinner-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+              <circle cx="12" cy="12" r="10" stroke-dasharray="31.4 31.4" stroke-linecap="round"></circle>
+            </svg>
+          </span>
+        </button>
+        <p class="auth-switch-text">
+          Don't have an account?
+          <button type="button" class="auth-switch-link" id="auth-switch-to-register">Create one</button>
+        </p>
+      </form>
+
+      <!-- Register Form -->
+      <form class="auth-form" id="auth-register-form" style="display:none;" autocomplete="on">
+        <div class="auth-form-group">
+          <label class="auth-label" for="register-username">Username</label>
+          <input
+            type="text"
+            id="register-username"
+            class="auth-input"
+            placeholder="Choose a username (3–32 chars)"
+            required
+            minlength="3"
+            maxlength="32"
+            pattern="^[a-zA-Z0-9_]+$"
+            autocomplete="username"
+          >
+          <span class="auth-field-hint">Letters, numbers and underscores only</span>
+          <span class="auth-field-error" id="register-username-error"></span>
+        </div>
+        <div class="auth-form-group">
+          <label class="auth-label" for="register-email">Email Address</label>
+          <input
+            type="email"
+            id="register-email"
+            class="auth-input"
+            placeholder="you@example.com"
+            required
+            autocomplete="email"
+          >
+          <span class="auth-field-error" id="register-email-error"></span>
+        </div>
+        <div class="auth-form-group">
+          <label class="auth-label" for="register-password">Password</label>
+          <input
+            type="password"
+            id="register-password"
+            class="auth-input"
+            placeholder="Minimum 12 characters"
+            required
+            minlength="12"
+            maxlength="128"
+            autocomplete="new-password"
+          >
+          <span class="auth-field-hint">At least 12 characters</span>
+          <span class="auth-field-error" id="register-password-error"></span>
+        </div>
+        <div class="auth-error-banner" id="register-error-banner" style="display:none;"></div>
+        <button type="submit" class="btn-primary auth-submit-btn" id="register-submit-btn">
+          <span class="auth-submit-text">Create Account</span>
+          <span class="auth-submit-spinner" style="display:none;">
+            <svg class="auth-spinner-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+              <circle cx="12" cy="12" r="10" stroke-dasharray="31.4 31.4" stroke-linecap="round"></circle>
+            </svg>
+          </span>
+        </button>
+        <p class="auth-switch-text">
+          Already have an account?
+          <button type="button" class="auth-switch-link" id="auth-switch-to-login">Login instead</button>
+        </p>
+      </form>
+    </div>
+  </div>
+
+  <!-- ======================================================================
+       USER PROFILE DROPDOWN (authenticated state)
+       ====================================================================== -->
+  <div class="user-dropdown" id="user-dropdown" style="display:none;">
+    <div class="user-dropdown-header">
+      <div class="user-dropdown-avatar" id="user-dropdown-avatar">U</div>
+      <div class="user-dropdown-info">
+        <span class="user-dropdown-name" id="user-dropdown-name">User</span>
+        <span class="user-dropdown-email" id="user-dropdown-email">user@email.com</span>
+      </div>
+    </div>
+    <div class="user-dropdown-divider"></div>
+    <a href="#favorites" class="user-dropdown-item" id="user-dropdown-favorites">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:15px;height:15px;">
+        <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path>
+      </svg>
+      <span>My Favorites</span>
+    </a>
+    <button class="user-dropdown-item user-dropdown-logout" id="user-dropdown-logout">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:15px;height:15px;">
+        <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+        <polyline points="16 17 21 12 16 7"></polyline>
+        <line x1="21" y1="12" x2="9" y2="12"></line>
+      </svg>
+      <span>Logout</span>
+    </button>
   </div>
 
   <!-- ======================================================================
@@ -893,6 +1383,44 @@
             <span style="color:var(--accent-red); font-family:var(--font-serif);">朱印</span>
             <span>Hand-Curated Anime Gallery</span>
           </div>
+          <div class="footer-social-row" aria-label="AnimeWall Official Social Links">
+            <a href="https://www.tiktok.com/@zxz.amv" target="_blank" rel="noopener noreferrer" class="footer-social-btn" title="TikTok (@zxz.amv)" aria-label="AnimeWall TikTok">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 12a4 4 0 1 0 4 4V4a5 5 0 0 0 5 5"></path>
+              </svg>
+            </a>
+            <a href="https://www.instagram.com/stoic.dot/" target="_blank" rel="noopener noreferrer" class="footer-social-btn" title="Instagram (@stoic.dot)" aria-label="Stoicdot Instagram">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="2" width="20" height="20" rx="5" ry="5"></rect>
+                <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"></path>
+                <line x1="17.5" y1="6.5" x2="17.51" y2="6.5"></line>
+              </svg>
+            </a>
+            <a href="https://www.youtube.com/@zexzamv" target="_blank" rel="noopener noreferrer" class="footer-social-btn" title="YouTube (@zexzamv)" aria-label="AnimeWall YouTube">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M22.54 6.42a2.78 2.78 0 0 0-1.94-2C18.88 4 12 4 12 4s-6.88 0-8.6.46a2.78 2.78 0 0 0-1.94 2A29 29 0 0 0 1 11.75a29 29 0 0 0 .46 5.33A2.78 2.78 0 0 0 3.4 19c1.72.46 8.6.46 8.6.46s6.88 0 8.6-.46a2.78 2.78 0 0 0 1.94-2 29 29 0 0 0 .46-5.25 29 29 0 0 0-.46-5.33z"></path>
+                <polygon points="9.75 15.02 15.5 11.75 9.75 8.48 9.75 15.02"></polygon>
+              </svg>
+            </a>
+            <a href="https://t.me/zexzamv" target="_blank" rel="noopener noreferrer" class="footer-social-btn" title="Telegram Channel (t.me/zexzamv)" aria-label="AnimeWall Telegram Channel">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M22 2L11 13"></path>
+                <path d="M22 2L15 22L11 13L2 9L22 2Z"></path>
+              </svg>
+            </a>
+            <a href="https://t.me/Zxzamv" target="_blank" rel="noopener noreferrer" class="footer-social-btn" title="Telegram DM (t.me/Zxzamv)" aria-label="Stoicdot Telegram DM">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+              </svg>
+            </a>
+            <a href="https://www.linkedin.com/in/anuj-bisht-87a1b942a/" target="_blank" rel="noopener noreferrer" class="footer-social-btn" title="Founder LinkedIn (Anuj Bisht)" aria-label="Founder Anuj Bisht on LinkedIn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-2-2 2 2 0 0 0-2 2v7h-4v-7a6 6 0 0 1 6-6z"></path>
+                <rect x="2" y="9" width="4" height="12"></rect>
+                <circle cx="4" cy="4" r="2"></circle>
+              </svg>
+            </a>
+          </div>
         </div>
 
         <!-- Col 2: Navigation -->
@@ -912,12 +1440,12 @@
         <div class="footer-nav-col">
           <h4 class="footer-col-title">Aesthetics</h4>
           <ul class="footer-links-list">
-            <li><a href="#explore" onclick="window.AnimeApp.quickFilterCategory('nature')" class="footer-link">Nature & Moss (自然)</a></li>
-            <li><a href="#explore" onclick="window.AnimeApp.quickFilterCategory('japanese-aesthetic')" class="footer-link">Japanese Aesthetic (日本美)</a></li>
-            <li><a href="#explore" onclick="window.AnimeApp.quickFilterCategory('cyberpunk')" class="footer-link">Cyberpunk Shibuya (電脳)</a></li>
-            <li><a href="#explore" onclick="window.AnimeApp.quickFilterCategory('minimalist')" class="footer-link">Minimalist Zen (簡素)</a></li>
-            <li><a href="#explore" onclick="window.AnimeApp.quickFilterCategory('dark')" class="footer-link">Yūgen Dark (闇)</a></li>
-            <li><a href="#explore" onclick="window.AnimeApp.quickFilterCategory('landscape')" class="footer-link">Shinkai Horizons (風景)</a></li>
+            <li><a href="#explore?category=nature" class="footer-link">Nature & Moss (自然)</a></li>
+            <li><a href="#explore?category=japanese-aesthetic" class="footer-link">Japanese Aesthetic (日本美)</a></li>
+            <li><a href="#explore?category=cyberpunk" class="footer-link">Cyberpunk Shibuya (電脳)</a></li>
+            <li><a href="#explore?category=minimalist" class="footer-link">Minimalist Zen (簡素)</a></li>
+            <li><a href="#explore?category=dark" class="footer-link">Yūgen Dark (闇)</a></li>
+            <li><a href="#explore?category=landscape" class="footer-link">Shinkai Horizons (風景)</a></li>
           </ul>
         </div>
 
@@ -929,7 +1457,7 @@
             <li><a href="#about" class="footer-link">Artist Attribution</a></li>
             <li><a href="#about" class="footer-link">Privacy Policy</a></li>
             <li><a href="#about" class="footer-link">Terms of Service</a></li>
-            <li><a href="mailto:curator@animewall.gallery" class="footer-link">Contact Curators</a></li>
+            <li><a href="mailto:animewall.contact@gmail.com" class="footer-link">animewall.contact@gmail.com</a></li>
           </ul>
         </div>
       </div>
@@ -939,7 +1467,9 @@
         <div class="footer-copyright">
           <span>&copy; 2026 AnimeWall. All rights reserved.</span>
           <span style="opacity:0.5;">—</span>
-          <span>Crafted with Japanese minimalist aesthetics and editorial typography.</span>
+          <span>Made by <strong class="footer-creator-name">Stoicdot</strong></span>
+          <span style="opacity:0.5;">·</span>
+          <span>India</span>
         </div>
         <div style="display:flex; align-items:center; gap:1.25rem;">
           <span class="jp-kanji" style="font-size:0.875rem; color:var(--text-secondary);">美 ・ 空 ・ 夢 ・ 桜 ・ 作品</span>
@@ -949,7 +1479,9 @@
   </footer>
 
   <!-- Scripts -->
-  <script src="js/data.js"></script>
-  <script src="js/app.js"></script>
+  <script src="js/api.js?v=5.1"></script>
+  <script src="js/auth.js?v=5.1"></script>
+  <script src="js/data.js?v=5.1"></script>
+  <script src="js/app.js?v=5.2"></script>
 </body>
 </html>

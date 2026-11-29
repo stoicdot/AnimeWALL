@@ -1,0 +1,592 @@
+"""Administrator-only moderation and content management APIs."""
+from datetime import datetime, timezone
+import logging
+from uuid import UUID
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Query, status
+from pydantic import BaseModel, Field, model_validator
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.core.exceptions import APIError
+from app.database import get_db
+from app.dependencies import get_current_admin
+from app.models.category import Category
+from app.models.collection import Collection, CollectionWallpaper
+from app.models.download import WallpaperDownload
+from app.models.newsletter import NewsletterSubscriber
+from app.models.user import User
+from app.models.wallpaper import Wallpaper
+from app.models.wallpaper_asset import WallpaperAsset
+from app.models.wallpaper_rights import WallpaperRights
+from app.schemas.category import CategoryCreate, CategoryPatch, CategoryRead
+from app.schemas.collection import CollectionCreate, CollectionPatch, CollectionWallpaperInput
+from app.schemas.wallpaper import (
+    ModerationRequest, RightsRecordCreate, RightsReviewRequest,
+    WallpaperCreate, WallpaperPatch, WallpaperRead,
+)
+from app.services.collections import collection_to_read
+from app.services.rights import evaluate_wallpaper_rights
+from app.services.serializers import wallpaper_to_read
+from app.services.image_validation import ImageValidationError, make_sanitized_variants
+from app.services.storage import StorageError, delete_image, download_image_bytes, upload_image
+from app.core.config import settings
+from app.services.wallpapers import create_wallpaper
+
+router = APIRouter(prefix="/admin", tags=["Admin"])
+
+
+class AssetInput(BaseModel):
+    variant: str = Field(pattern=r"^(thumbnail|preview|original|2k|1080p|mobile)$")
+    bucket: str = Field(min_length=1, max_length=80)
+    object_path: str = Field(min_length=1, max_length=500)
+    width: int = Field(gt=0, le=30000)
+    height: int = Field(gt=0, le=30000)
+    content_type: str = Field(pattern=r"^image/(jpeg|png|webp)$")
+    size_bytes: int = Field(gt=0)
+    checksum_sha256: str | None = Field(default=None, pattern=r"^[a-fA-F0-9]{64}$")
+
+    @model_validator(mode="after")
+    def validate_bucket_for_variant(self):
+        expected_bucket = (
+            settings.supabase_previews_bucket
+            if self.variant in {"preview", "thumbnail"}
+            else settings.supabase_originals_bucket
+        )
+        if self.bucket != expected_bucket:
+            raise ValueError(f"Variant '{self.variant}' must be stored in bucket '{expected_bucket}'.")
+        return self
+
+
+class AdminWallpaperCreate(WallpaperCreate):
+    assets: list[AssetInput] = Field(default_factory=list, max_length=6)
+
+
+class SubmissionRead(BaseModel):
+    wallpaper: WallpaperRead
+    submission_status: str
+    moderation_notes: str | None = None
+    submitted_by: UUID | None = None
+    submitted_at: datetime
+
+
+class SubmissionListResponse(BaseModel):
+    data: list[SubmissionRead]
+    total: int
+    page: int
+    page_size: int
+
+
+class MessageResponse(BaseModel):
+    data: dict[str, object]
+
+
+class AdminUserPatch(BaseModel):
+    role: Literal["user", "admin"] | None = None
+    is_active: bool | None = None
+
+
+class AdminUserRead(BaseModel):
+    id: UUID
+    username: str
+    email: str
+    role: str
+    is_active: bool
+    created_at: datetime
+
+
+class AdminUserListResponse(BaseModel):
+    data: list[AdminUserRead]
+    total: int
+    page: int
+    page_size: int
+
+
+async def _get_wallpaper_for_admin(session: AsyncSession, public_id: str, *, rights: bool = False) -> Wallpaper:
+    options = [selectinload(Wallpaper.assets), selectinload(Wallpaper.category)]
+    if rights:
+        options.append(selectinload(Wallpaper.rights_records))
+    wallpaper = await session.scalar(select(Wallpaper).options(*options).where(Wallpaper.public_id == public_id, Wallpaper.deleted_at.is_(None)))
+    if wallpaper is None:
+        raise APIError(404, "WALLPAPER_NOT_FOUND", "The requested wallpaper does not exist.")
+    return wallpaper
+
+
+def _require_display_rights(wallpaper: Wallpaper) -> None:
+    decision = evaluate_wallpaper_rights(wallpaper.rights_records, {"artwork"}, purpose="display")
+    if not decision.allowed:
+        raise APIError(409, "RIGHTS_NOT_VERIFIED", "Wallpaper cannot be published until its public-display permissions are verified.", {"reasons": list(decision.reasons)})
+
+
+def _require_download_asset_when_permitted(wallpaper: Wallpaper) -> None:
+    decision = evaluate_wallpaper_rights(wallpaper.rights_records, {"artwork"}, purpose="download")
+    if decision.allowed and not any(
+        asset.variant == "original" and asset.bucket == settings.supabase_originals_bucket
+        for asset in wallpaper.assets
+    ):
+        raise APIError(409, "DOWNLOAD_ASSET_REQUIRED", "A private original asset is required when download permission is enabled.")
+
+
+async def _promote_staged_assets(wallpaper: Wallpaper) -> tuple[str | None, list[tuple[str, str]]]:
+    """Promote staged upload into private downloads and public preview assets.
+
+    Returns the old staging path and every newly uploaded object so the caller
+    can clean them up if the database transaction fails.
+    """
+    source = next((asset for asset in wallpaper.assets if asset.variant == "original" and asset.bucket == settings.supabase_submission_bucket), None)
+    if source is None:
+        has_public_preview = any(
+            asset.variant == "preview" and asset.bucket == settings.supabase_previews_bucket
+            for asset in wallpaper.assets
+        )
+        if not has_public_preview:
+            raise APIError(409, "PREVIEW_ASSET_REQUIRED", "A public preview asset must be registered before publishing this wallpaper.")
+        return None, []
+
+    original_source_path = source.object_path
+    try:
+        raw = await download_image_bytes(bucket=source.bucket, object_path=source.object_path)
+        variants = make_sanitized_variants(raw)
+    except StorageError:
+        raise APIError(503, "STORAGE_UNAVAILABLE", "Could not read the private staged image.") from None
+    except ImageValidationError as exc:
+        raise APIError(422, "INVALID_STAGED_IMAGE", str(exc)) from None
+    base = f"wallpapers/{wallpaper.public_id}"
+    existing_private = {
+        asset.variant for asset in wallpaper.assets
+        if asset.bucket == settings.supabase_originals_bucket and asset is not source
+    }
+    existing_public = {
+        asset.variant for asset in wallpaper.assets
+        if asset.bucket == settings.supabase_previews_bucket
+    }
+    newly_uploaded: list[tuple[str, str]] = []
+
+    # Private full-resolution and downloadable renditions.
+    private_variants = ("original", "2k", "1080p", "mobile")
+    public_variants = ("preview", "thumbnail")
+    try:
+        for variant in private_variants:
+            if variant in existing_private and variant != "original":
+                continue
+            content, width, height, content_type = variants[variant]
+            path = f"{base}/{variant}.webp"
+            await upload_image(
+                file_bytes=content, object_path=path, content_type=content_type,
+                bucket=settings.supabase_originals_bucket,
+            )
+            newly_uploaded.append((settings.supabase_originals_bucket, path))
+            existing_private.add(variant)
+            if variant == "original":
+                source.bucket = settings.supabase_originals_bucket
+                source.object_path = path
+                source.width = width
+                source.height = height
+                source.content_type = content_type
+                source.size_bytes = len(content)
+            else:
+                wallpaper.assets.append(WallpaperAsset(
+                    variant=variant, bucket=settings.supabase_originals_bucket,
+                    object_path=path, width=width, height=height,
+                    content_type=content_type, size_bytes=len(content),
+                ))
+
+        for variant in public_variants:
+            if variant in existing_public:
+                continue
+            content, width, height, content_type = variants[variant]
+            path = f"{base}/{variant}.webp"
+            await upload_image(
+                file_bytes=content, object_path=path, content_type=content_type,
+                bucket=settings.supabase_previews_bucket,
+            )
+            newly_uploaded.append((settings.supabase_previews_bucket, path))
+            existing_public.add(variant)
+            wallpaper.assets.append(WallpaperAsset(
+                variant=variant, bucket=settings.supabase_previews_bucket,
+                object_path=path, width=width, height=height,
+                content_type=content_type, size_bytes=len(content),
+            ))
+    except Exception as exc:
+        for bucket, path in reversed(newly_uploaded):
+            try:
+                await delete_image(object_path=path, bucket=bucket)
+            except StorageError:
+                logging.getLogger(__name__).error(
+                    "Could not clean up a partially promoted object; bucket=%s path=%s",
+                    bucket, path,
+                )
+        if isinstance(exc, StorageError):
+            raise APIError(503, "STORAGE_UNAVAILABLE", "Could not prepare all image variants for publishing.") from None
+        raise
+
+    return original_source_path, newly_uploaded
+
+
+@router.get("/users", response_model=AdminUserListResponse, summary="Search and list user accounts")
+async def list_admin_users(
+    search: str | None = Query(default=None, max_length=120),
+    page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100),
+    session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin),
+) -> AdminUserListResponse:
+    filters = []
+    if search:
+        term = f"%{search.strip()}%"
+        filters.append((User.username.ilike(term)) | (User.email.ilike(term)))
+    total = await session.scalar(select(func.count(User.id)).where(*filters)) or 0
+    rows = (await session.scalars(select(User).where(*filters).order_by(User.created_at.desc()).limit(page_size).offset((page - 1) * page_size))).all()
+    return AdminUserListResponse(
+        data=[AdminUserRead(id=row.id, username=row.username, email=row.email, role=row.role, is_active=row.is_active, created_at=row.created_at) for row in rows],
+        total=total, page=page, page_size=page_size,
+    )
+
+
+@router.patch("/users/{user_id}", response_model=MessageResponse, summary="Change a user role or activation state")
+async def update_admin_user(
+    user_id: UUID, payload: AdminUserPatch,
+    session: AsyncSession = Depends(get_db), admin: User = Depends(get_current_admin),
+) -> MessageResponse:
+    user = await session.get(User, user_id)
+    if user is None:
+        raise APIError(404, "USER_NOT_FOUND", "The requested user does not exist.")
+    updates = payload.model_dump(exclude_unset=True)
+    if user.id == admin.id and (updates.get("is_active") is False or updates.get("role") == "user"):
+        raise APIError(409, "CANNOT_DEMOTE_SELF", "You cannot deactivate or demote your own admin account.")
+    changed_privileges = False
+    for key, value in updates.items():
+        if value is not None and getattr(user, key) != value:
+            setattr(user, key, value)
+            changed_privileges = True
+    if changed_privileges:
+        user.token_version += 1
+    await session.commit()
+    return MessageResponse(data={"user_id": str(user_id), "role": user.role, "is_active": user.is_active, "sessions_invalidated": changed_privileges})
+
+
+@router.get("/dashboard", response_model=MessageResponse, summary="Get live admin dashboard metrics")
+async def dashboard(session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+    total_users = await session.scalar(select(func.count(User.id))) or 0
+    total_wallpapers = await session.scalar(select(func.count(Wallpaper.id)).where(Wallpaper.is_active.is_(True), Wallpaper.deleted_at.is_(None))) or 0
+    total_downloads = await session.scalar(select(func.count(WallpaperDownload.id))) or 0
+    pending_submissions = await session.scalar(select(func.count(Wallpaper.id)).where(Wallpaper.submission_status == "pending", Wallpaper.deleted_at.is_(None))) or 0
+    pending_newsletter = await session.scalar(select(func.count(NewsletterSubscriber.id)).where(NewsletterSubscriber.status == "pending")) or 0
+    return MessageResponse(data={
+        "total_users": int(total_users), "total_wallpapers": int(total_wallpapers),
+        "total_downloads": int(total_downloads), "pending_submissions": int(pending_submissions),
+        "pending_newsletter_requests": int(pending_newsletter),
+    })
+
+
+@router.get("/submissions", response_model=SubmissionListResponse, summary="List wallpaper submissions")
+async def list_submissions(
+    submission_status: str = Query(default="pending", pattern=r"^(pending|approved|rejected|all)$"),
+    page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100),
+    session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin),
+) -> SubmissionListResponse:
+    filters = [Wallpaper.deleted_at.is_(None)]
+    if submission_status != "all":
+        filters.append(Wallpaper.submission_status == submission_status)
+    total = await session.scalar(select(func.count(Wallpaper.id)).where(*filters)) or 0
+    stmt = select(Wallpaper).options(selectinload(Wallpaper.assets), selectinload(Wallpaper.category)).where(*filters).order_by(Wallpaper.created_at.desc()).limit(page_size).offset((page - 1) * page_size)
+    rows = (await session.scalars(stmt)).all()
+    data = [SubmissionRead(
+        wallpaper=wallpaper_to_read(row), submission_status=row.submission_status,
+        moderation_notes=row.moderation_notes, submitted_by=row.created_by,
+        submitted_at=row.created_at,
+    ) for row in rows]
+    return SubmissionListResponse(data=data, total=total, page=page, page_size=page_size)
+
+
+@router.patch("/submissions/{public_id}", response_model=MessageResponse, summary="Approve or reject a wallpaper submission")
+async def moderate_submission(
+    public_id: str, payload: ModerationRequest,
+    session: AsyncSession = Depends(get_db), admin: User = Depends(get_current_admin),
+) -> MessageResponse:
+    wallpaper = await _get_wallpaper_for_admin(session, public_id, rights=True)
+    if wallpaper.submission_status != "pending":
+        raise APIError(409, "SUBMISSION_ALREADY_REVIEWED", "This submission is no longer pending.")
+    old_staging_path = None
+    promoted_objects: list[tuple[str, str]] = []
+    if payload.action == "approve":
+        _require_display_rights(wallpaper)
+        old_staging_path, promoted_objects = await _promote_staged_assets(wallpaper)
+        _require_download_asset_when_permitted(wallpaper)
+        wallpaper.rights_verified = True
+        wallpaper.is_active = True
+        wallpaper.submission_status = "approved"
+    else:
+        wallpaper.rights_verified = False
+        wallpaper.is_active = False
+        wallpaper.submission_status = "rejected"
+    wallpaper.moderated_by = admin.id
+    wallpaper.moderated_at = datetime.now(timezone.utc)
+    wallpaper.moderation_notes = payload.reviewer_note
+    try:
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        for bucket, path in reversed(promoted_objects):
+            try:
+                await delete_image(object_path=path, bucket=bucket)
+            except StorageError:
+                logging.getLogger(__name__).error(
+                    "Could not remove promoted object after a failed moderation transaction; path=%s",
+                    path,
+                )
+        raise
+    if old_staging_path:
+        try:
+            await delete_image(object_path=old_staging_path, bucket=settings.supabase_submission_bucket)
+        except StorageError:
+            logging.getLogger(__name__).warning(
+                "Could not remove old staging object after approval; public_id=%s",
+                public_id,
+            )
+    return MessageResponse(data={"public_id": public_id, "submission_status": wallpaper.submission_status})
+
+
+@router.post("/wallpapers", response_model=MessageResponse, status_code=201, summary="Create a curated wallpaper record")
+async def create_admin_wallpaper(
+    payload: AdminWallpaperCreate, session: AsyncSession = Depends(get_db), admin: User = Depends(get_current_admin),
+) -> MessageResponse:
+    wallpaper_payload = WallpaperCreate.model_validate(payload.model_dump(exclude={"assets"}))
+    wallpaper = await create_wallpaper(session, payload=wallpaper_payload, current_user=admin)
+    try:
+        for asset in payload.assets:
+            session.add(WallpaperAsset(wallpaper_id=wallpaper.id, **asset.model_dump()))
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        raise APIError(409, "ASSET_CONFLICT", "One or more asset variants already exist or have invalid storage metadata.") from None
+    return MessageResponse(data={"public_id": wallpaper.public_id, "submission_status": wallpaper.submission_status, "assets_registered": len(payload.assets)})
+
+
+@router.patch("/wallpapers/{public_id}", response_model=MessageResponse, summary="Update wallpaper metadata or publication state")
+async def patch_admin_wallpaper(
+    public_id: str, payload: WallpaperPatch,
+    session: AsyncSession = Depends(get_db), admin: User = Depends(get_current_admin),
+) -> MessageResponse:
+    wallpaper = await _get_wallpaper_for_admin(session, public_id, rights=True)
+    changes = payload.model_dump(exclude_unset=True)
+    requested_publish = changes.pop("is_active", None)
+    for key, value in changes.items():
+        if key in {"license_url", "source_url"} and value is not None:
+            value = str(value)
+        if value is not None or key in {"description", "artist_name", "license_url", "attribution_text", "source_url"}:
+            setattr(wallpaper, key, value)
+    if requested_publish is True:
+        _require_display_rights(wallpaper)
+        public_variants = {
+            asset.variant for asset in wallpaper.assets
+            if asset.bucket == settings.supabase_previews_bucket
+        }
+        if "preview" not in public_variants:
+            raise APIError(409, "PREVIEW_ASSET_REQUIRED", "Register a public preview asset before publishing this wallpaper.")
+        _require_download_asset_when_permitted(wallpaper)
+        wallpaper.is_active = True
+        wallpaper.rights_verified = True
+        wallpaper.submission_status = "approved"
+        wallpaper.moderated_by = admin.id
+        wallpaper.moderated_at = datetime.now(timezone.utc)
+    elif requested_publish is False:
+        wallpaper.is_active = False
+    if wallpaper.is_featured and not wallpaper.is_active:
+        raise APIError(409, "FEATURED_WALLPAPER_MUST_BE_PUBLISHED", "Only published wallpapers can be featured.")
+    await session.commit()
+    return MessageResponse(data={"public_id": public_id, "updated": True, "is_active": wallpaper.is_active})
+
+
+@router.delete("/wallpapers/{public_id}", response_model=MessageResponse, summary="Soft-delete a wallpaper")
+async def delete_admin_wallpaper(public_id: str, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+    wallpaper = await _get_wallpaper_for_admin(session, public_id)
+    wallpaper.is_active = False
+    wallpaper.is_featured = False
+    wallpaper.deleted_at = datetime.now(timezone.utc)
+    wallpaper.storage_cleanup_pending = True
+    await session.commit()
+    return MessageResponse(data={"public_id": public_id, "deleted": True, "storage_cleanup_pending": True})
+
+
+@router.post("/wallpapers/{public_id}/cleanup-storage", response_model=MessageResponse, summary="Retry storage cleanup for a soft-deleted wallpaper")
+async def cleanup_deleted_wallpaper_storage(public_id: str, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+    wallpaper = await session.scalar(select(Wallpaper).options(selectinload(Wallpaper.assets)).where(Wallpaper.public_id == public_id, Wallpaper.deleted_at.is_not(None)))
+    if wallpaper is None:
+        raise APIError(404, "DELETED_WALLPAPER_NOT_FOUND", "The deleted wallpaper does not exist.")
+    failures = []
+    for asset in list(wallpaper.assets):
+        try:
+            await delete_image(object_path=asset.object_path, bucket=asset.bucket)
+            await session.delete(asset)
+        except StorageError:
+            failures.append(asset.variant)
+    wallpaper.storage_cleanup_pending = bool(failures)
+    await session.commit()
+    if failures:
+        raise APIError(503, "STORAGE_CLEANUP_INCOMPLETE", "Some storage objects could not be deleted; cleanup remains pending.", {"failed_variants": failures})
+    return MessageResponse(data={"public_id": public_id, "storage_cleanup_pending": False, "removed": True})
+
+
+@router.post("/wallpapers/{public_id}/rights", response_model=MessageResponse, status_code=201, summary="Attach a rights record for admin review")
+async def add_rights_record(public_id: str, payload: RightsRecordCreate, session: AsyncSession = Depends(get_db), admin: User = Depends(get_current_admin)) -> MessageResponse:
+    wallpaper = await _get_wallpaper_for_admin(session, public_id)
+    record = WallpaperRights(
+        wallpaper_id=wallpaper.id, rights_type=payload.rights_type,
+        rights_holder_name=payload.rights_holder_name, license_name=payload.license_name,
+        license_url=str(payload.license_url) if payload.license_url else None,
+        source_url=str(payload.source_url) if payload.source_url else None,
+        permission_evidence_path=payload.permission_evidence_path,
+        public_display_allowed=payload.public_display_allowed,
+        commercial_use_allowed=payload.commercial_use_allowed,
+        downloads_allowed=payload.downloads_allowed,
+        modifications_allowed=payload.modifications_allowed,
+        attribution_required=payload.attribution_required, required_credit=payload.required_credit,
+        territory_scope=payload.territory_scope, territory_details=payload.territory_details,
+        granted_at=payload.granted_at, expires_at=payload.expires_at,
+        status="pending", submitted_by=admin.id,
+    )
+    session.add(record)
+    await session.commit()
+    return MessageResponse(data={"rights_record_id": str(record.id), "status": record.status})
+
+
+@router.get("/wallpapers/{public_id}/rights", response_model=MessageResponse, summary="Inspect rights and licensing records for a wallpaper")
+async def list_wallpaper_rights(public_id: str, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+    wallpaper = await _get_wallpaper_for_admin(session, public_id, rights=True)
+    records = []
+    for record in wallpaper.rights_records:
+        records.append({
+            "id": str(record.id), "rights_type": record.rights_type,
+            "rights_holder_name": record.rights_holder_name, "license_name": record.license_name,
+            "license_url": record.license_url, "source_url": record.source_url,
+            "has_permission_evidence": bool(record.permission_evidence_path),
+            "public_display_allowed": record.public_display_allowed,
+            "commercial_use_allowed": record.commercial_use_allowed,
+            "downloads_allowed": record.downloads_allowed,
+            "modifications_allowed": record.modifications_allowed,
+            "attribution_required": record.attribution_required,
+            "required_credit": record.required_credit,
+            "territory_scope": record.territory_scope,
+            "territory_details": record.territory_details,
+            "granted_at": record.granted_at.isoformat() if record.granted_at else None,
+            "expires_at": record.expires_at.isoformat() if record.expires_at else None,
+            "status": record.status, "review_notes": record.review_notes,
+            "reviewed_at": record.reviewed_at.isoformat() if record.reviewed_at else None,
+        })
+    return MessageResponse(data={"public_id": public_id, "rights_records": records})
+
+
+@router.patch("/rights/{rights_id}/review", response_model=MessageResponse, summary="Review a rights record")
+async def review_rights_record(rights_id: UUID, payload: RightsReviewRequest, session: AsyncSession = Depends(get_db), admin: User = Depends(get_current_admin)) -> MessageResponse:
+    record = await session.get(WallpaperRights, rights_id)
+    if record is None:
+        raise APIError(404, "RIGHTS_RECORD_NOT_FOUND", "The requested rights record does not exist.")
+    updates = payload.model_dump(exclude_unset=True, exclude={"status", "review_notes"})
+    for key, value in updates.items():
+        if value is not None or key in {"required_credit", "territory_details"}:
+            setattr(record, key, value)
+    record.status = payload.status
+    record.review_notes = payload.review_notes
+    record.reviewed_by = admin.id
+    record.reviewed_at = datetime.now(timezone.utc)
+    await session.commit()
+    return MessageResponse(data={"rights_record_id": str(rights_id), "status": record.status})
+
+
+@router.post("/categories", response_model=MessageResponse, status_code=201)
+async def create_category(payload: CategoryCreate, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+    category = Category(**payload.model_dump())
+    session.add(category)
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        raise APIError(409, "CATEGORY_CONFLICT", "A category with this slug already exists.") from None
+    return MessageResponse(data={"id": str(category.id), "slug": category.slug})
+
+
+@router.patch("/categories/{slug}", response_model=MessageResponse)
+async def patch_category(slug: str, payload: CategoryPatch, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+    category = await session.scalar(select(Category).where(Category.slug == slug))
+    if category is None:
+        raise APIError(404, "CATEGORY_NOT_FOUND", "The requested category does not exist.")
+    for key, value in payload.model_dump(exclude_unset=True).items():
+        if value is not None or key in {"kanji", "romaji", "description", "cover_path", "accent_color"}:
+            setattr(category, key, value)
+    await session.commit()
+    return MessageResponse(data={"slug": slug, "updated": True})
+
+
+@router.delete("/categories/{slug}", response_model=MessageResponse)
+async def deactivate_category(slug: str, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+    category = await session.scalar(select(Category).where(Category.slug == slug))
+    if category is None:
+        raise APIError(404, "CATEGORY_NOT_FOUND", "The requested category does not exist.")
+    category.is_active = False
+    await session.commit()
+    return MessageResponse(data={"slug": slug, "active": False, "soft_deleted": True})
+
+
+@router.post("/collections", response_model=MessageResponse, status_code=201)
+async def create_collection(payload: CollectionCreate, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+    collection = Collection(**payload.model_dump())
+    session.add(collection)
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        raise APIError(409, "COLLECTION_CONFLICT", "A collection with this slug already exists.") from None
+    return MessageResponse(data={"id": str(collection.id), "slug": collection.slug})
+
+
+@router.patch("/collections/{slug}", response_model=MessageResponse)
+async def patch_collection(slug: str, payload: CollectionPatch, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+    collection = await session.scalar(select(Collection).where(Collection.slug == slug))
+    if collection is None:
+        raise APIError(404, "COLLECTION_NOT_FOUND", "The requested collection does not exist.")
+    for key, value in payload.model_dump(exclude_unset=True).items():
+        setattr(collection, key, value)
+    await session.commit()
+    return MessageResponse(data={"slug": slug, "updated": True})
+
+
+@router.delete("/collections/{slug}", response_model=MessageResponse)
+async def deactivate_collection(slug: str, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+    collection = await session.scalar(select(Collection).where(Collection.slug == slug))
+    if collection is None:
+        raise APIError(404, "COLLECTION_NOT_FOUND", "The requested collection does not exist.")
+    collection.is_active = False
+    await session.commit()
+    return MessageResponse(data={"slug": slug, "active": False})
+
+
+@router.post("/collections/{slug}/wallpapers", response_model=MessageResponse, status_code=201)
+async def add_collection_wallpaper(slug: str, payload: CollectionWallpaperInput, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+    collection = await session.scalar(select(Collection).where(Collection.slug == slug))
+    wallpaper = await session.scalar(select(Wallpaper).where(
+        Wallpaper.public_id == payload.wallpaper_public_id, Wallpaper.is_active.is_(True),
+        Wallpaper.rights_verified.is_(True), Wallpaper.deleted_at.is_(None),
+    ))
+    if collection is None or wallpaper is None:
+        raise APIError(404, "COLLECTION_OR_WALLPAPER_NOT_FOUND", "The collection or published wallpaper does not exist.")
+    existing = await session.scalar(select(CollectionWallpaper.id).where(CollectionWallpaper.collection_id == collection.id, CollectionWallpaper.wallpaper_id == wallpaper.id))
+    if existing is None:
+        session.add(CollectionWallpaper(collection_id=collection.id, wallpaper_id=wallpaper.id, sort_order=payload.sort_order))
+        try:
+            await session.commit()
+        except IntegrityError:
+            await session.rollback()
+    return MessageResponse(data={"collection": slug, "wallpaper": payload.wallpaper_public_id, "added": True})
+
+
+@router.delete("/collections/{slug}/wallpapers/{public_id}", response_model=MessageResponse)
+async def remove_collection_wallpaper(slug: str, public_id: str, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+    stmt = select(CollectionWallpaper).join(Collection).join(Wallpaper).where(Collection.slug == slug, Wallpaper.public_id == public_id)
+    link = await session.scalar(stmt)
+    if link is None:
+        raise APIError(404, "COLLECTION_WALLPAPER_NOT_FOUND", "The wallpaper is not in this collection.")
+    await session.delete(link)
+    await session.commit()
+    return MessageResponse(data={"collection": slug, "wallpaper": public_id, "removed": True})

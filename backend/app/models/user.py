@@ -10,8 +10,6 @@ from sqlalchemy import (
     Uuid,
     text,
 )
-from sqlalchemy.orm import Mapped, mapped_column
-
 from app.models.base import Base, TimestampMixin
 
 
@@ -75,7 +73,7 @@ class User(Base, TimestampMixin):
         nullable=False,
     )
     wallpapers: Mapped[list["Wallpaper"]] = relationship(
-        back_populates="creator"
+        back_populates="creator", foreign_keys="Wallpaper.created_by"
     )
     submitted_rights_records: Mapped[list["WallpaperRights"]] = relationship(
         foreign_keys="WallpaperRights.submitted_by",

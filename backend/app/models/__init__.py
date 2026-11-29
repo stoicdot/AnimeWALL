@@ -2,6 +2,10 @@
 
 from app.models.base import Base
 from app.models.category import Category
+from app.models.collection import Collection, CollectionWallpaper
+from app.models.favorite import Favorite
+from app.models.download import WallpaperDownload
+from app.models.newsletter import NewsletterSubscriber
 from app.models.user import User
 from app.models.wallpaper import Wallpaper
 from app.models.wallpaper_asset import WallpaperAsset
@@ -11,6 +15,11 @@ __all__ = [
     "Base",
     "User",
     "Category",
+    "Collection",
+    "CollectionWallpaper",
+    "Favorite",
+    "WallpaperDownload",
+    "NewsletterSubscriber",
     "Wallpaper",
     "WallpaperAsset",
     "WallpaperRights",

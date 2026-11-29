@@ -24,10 +24,14 @@ class Settings(BaseSettings):
         ge=1,
         le=60,
     )
-        # Supabase Storage
+    # Supabase Storage
     supabase_url: str | None = None
     supabase_service_role_key: SecretStr | None = None
     supabase_storage_bucket: str = "animewall"
+    supabase_submission_bucket: str = "wallpaper-submissions"
+    supabase_originals_bucket: str = "wallpaper-originals"
+    supabase_previews_bucket: str = "wallpaper-previews"
+    supabase_signed_url_expire_seconds: int = Field(default=60, ge=30, le=3600)
 
     app_name: str = "AnimeWall API"
     app_version: str = "0.1.0"
@@ -49,6 +53,12 @@ class Settings(BaseSettings):
             "http://localhost:5500",
             "http://127.0.0.1:5501",
             "http://localhost:5501",
+            "http://127.0.0.1:5173",
+            "http://localhost:5173",
+            "http://127.0.0.1:3000",
+            "http://localhost:3000",
+            "http://127.0.0.1:8080",
+            "http://localhost:8080",
         ]
     )
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"

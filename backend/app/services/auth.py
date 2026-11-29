@@ -43,12 +43,12 @@ async def register_user(
 
             # Never store the original password.
             user = User(
-    		username=normalized_username,
-    		email=normalized_email,
-    		password_hash=hash_password(password),
-    		role="user",
-    		token_version=0,
-		)
+                username=normalized_username,
+                email=normalized_email,
+                password_hash=hash_password(password),
+                role="user",
+                token_version=0,
+            )
 
             session.add(user)
             await session.flush()

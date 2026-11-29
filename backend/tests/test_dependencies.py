@@ -14,17 +14,17 @@ from app.models.user import User
 from app.services.tokens import create_access_token
 
 
-test_app = FastAPI()
+dependency_test_app = FastAPI()
 
 
-@test_app.get("/protected")
+@dependency_test_app.get("/protected")
 async def protected_route(
     current_user: User = Depends(get_current_user),
 ):
     return {"user_id": str(current_user.id)}
 
 
-@test_app.get("/admin")
+@dependency_test_app.get("/admin")
 async def admin_route(
     current_user: User = Depends(get_current_admin),
 ):
@@ -79,7 +79,7 @@ def override_database(user):
 
 @pytest.fixture
 async def client():
-    transport = ASGITransport(app=test_app)
+    transport = ASGITransport(app=dependency_test_app)
 
     async with AsyncClient(
         transport=transport,
@@ -87,14 +87,14 @@ async def client():
     ) as test_client:
         yield test_client
 
-    test_app.dependency_overrides.clear()
+    dependency_test_app.dependency_overrides.clear()
 
 
 @pytest.mark.asyncio
 async def test_authenticated_user_can_access_protected_route(client):
     user = make_user()
 
-    test_app.dependency_overrides[get_db] = override_database(user)
+    dependency_test_app.dependency_overrides[get_db] = override_database(user)
 
     response = await client.get(
         "/protected",
@@ -109,7 +109,7 @@ async def test_authenticated_user_can_access_protected_route(client):
 async def test_missing_token_is_rejected(client):
     user = make_user()
 
-    test_app.dependency_overrides[get_db] = override_database(user)
+    dependency_test_app.dependency_overrides[get_db] = override_database(user)
 
     response = await client.get("/protected")
 
@@ -120,7 +120,7 @@ async def test_missing_token_is_rejected(client):
 async def test_invalid_token_is_rejected(client):
     user = make_user()
 
-    test_app.dependency_overrides[get_db] = override_database(user)
+    dependency_test_app.dependency_overrides[get_db] = override_database(user)
 
     response = await client.get(
         "/protected",
@@ -132,7 +132,7 @@ async def test_invalid_token_is_rejected(client):
 
 @pytest.mark.asyncio
 async def test_unknown_user_is_rejected(client):
-    test_app.dependency_overrides[get_db] = override_database(None)
+    dependency_test_app.dependency_overrides[get_db] = override_database(None)
 
     user_id = uuid4()
     token = create_access_token(user_id, token_version=0)
@@ -149,7 +149,7 @@ async def test_unknown_user_is_rejected(client):
 async def test_inactive_user_is_rejected(client):
     user = make_user(is_active=False)
 
-    test_app.dependency_overrides[get_db] = override_database(user)
+    dependency_test_app.dependency_overrides[get_db] = override_database(user)
 
     response = await client.get(
         "/protected",
@@ -163,7 +163,7 @@ async def test_inactive_user_is_rejected(client):
 async def test_outdated_token_version_is_rejected(client):
     user = make_user(token_version=1)
 
-    test_app.dependency_overrides[get_db] = override_database(user)
+    dependency_test_app.dependency_overrides[get_db] = override_database(user)
 
     token = create_access_token(
         subject=user.id,
@@ -182,7 +182,7 @@ async def test_outdated_token_version_is_rejected(client):
 async def test_admin_can_access_admin_route(client):
     admin = make_user(role="admin")
 
-    test_app.dependency_overrides[get_db] = override_database(admin)
+    dependency_test_app.dependency_overrides[get_db] = override_database(admin)
 
     response = await client.get(
         "/admin",
@@ -197,7 +197,7 @@ async def test_admin_can_access_admin_route(client):
 async def test_normal_user_cannot_access_admin_route(client):
     user = make_user(role="user")
 
-    test_app.dependency_overrides[get_db] = override_database(user)
+    dependency_test_app.dependency_overrides[get_db] = override_database(user)
 
     response = await client.get(
         "/admin",
