@@ -3572,3 +3572,184 @@ a {
     padding: 1rem;
   }
 }
+
+/* ==========================================================================
+   ABOUT PAGE: CREDITS & ACKNOWLEDGEMENTS
+   ========================================================================== */
+.about-credits-section {
+  margin-bottom: 3rem;
+}
+
+.about-credits-grid {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
+  gap: 1.75rem;
+  align-items: stretch;
+}
+
+.credit-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  padding: 2rem;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 1.125rem;
+  transition: border-color var(--transition-fast), transform var(--transition-fast);
+}
+
+.credit-card:hover {
+  border-color: var(--accent-red-border);
+  transform: translateY(-2px);
+}
+
+.credit-card-founder {
+  border-top: 3px solid var(--accent-red);
+}
+
+.credit-card-support {
+  background-color: var(--bg-secondary);
+}
+
+.credit-role-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.credit-role-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25rem 0.6875rem;
+  border-radius: var(--radius-full);
+  background-color: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.credit-role-badge.is-primary {
+  background-color: var(--accent-red-subtle);
+  border-color: var(--accent-red-border);
+  color: var(--accent-red);
+}
+
+.credit-brand-tag {
+  font-family: var(--font-serif);
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.credit-profile-header {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.credit-avatar-seal {
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  border-radius: var(--radius-md);
+  background-color: var(--accent-red);
+  color: #FFFFFF;
+  font-family: var(--font-serif);
+  font-size: 1.375rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-sm);
+}
+
+.credit-avatar-seal.is-support {
+  background-color: var(--bg-card);
+  border: 1.5px solid var(--border-color);
+  color: var(--text-primary);
+  box-shadow: none;
+}
+
+.credit-identity {
+  min-width: 0;
+}
+
+.credit-name {
+  font-family: var(--font-serif);
+  font-size: 1.375rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin: 0;
+  line-height: 1.25;
+}
+
+.credit-handle {
+  font-size: 0.84375rem;
+  color: var(--text-secondary);
+  margin: 0.2rem 0 0;
+}
+
+.credit-bio {
+  font-size: 0.9375rem;
+  line-height: 1.65;
+  color: var(--text-secondary);
+  margin: 0;
+}
+
+.credit-links-row {
+  margin-top: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.625rem;
+  padding-top: 0.25rem;
+}
+
+.credit-link-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5625rem 0.9375rem;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  font-size: 0.84375rem;
+  font-weight: 500;
+  text-decoration: none;
+  transition: color var(--transition-fast), border-color var(--transition-fast), background-color var(--transition-fast), transform var(--transition-fast);
+}
+
+.credit-card-support .credit-link-pill {
+  background-color: var(--bg-card);
+}
+
+.credit-link-pill svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.credit-link-pill:hover {
+  color: var(--accent-red);
+  border-color: var(--accent-red);
+  background-color: var(--accent-red-subtle);
+  transform: translateY(-2px);
+}
+
+@media (max-width: 900px) {
+  .about-credits-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 768px) {
+  .credit-card {
+    padding: 1.5rem 1.25rem;
+  }
+}
