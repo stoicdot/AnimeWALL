@@ -277,6 +277,10 @@
     setupEventListeners();
     setupAuthEventListeners();
 
+    if (typeof AnimeWallAPI !== 'undefined' && typeof AnimeWallAPI.getConfigError === 'function' && AnimeWallAPI.getConfigError()) {
+      showToast(AnimeWallAPI.getConfigError(), 'error');
+    }
+
     if (typeof AnimeWallAuth !== 'undefined' && AnimeWallAuth.getToken()) {
       updateNavAuthState();
       AppState.sessionValidationPromise = AnimeWallAuth.validateSession()

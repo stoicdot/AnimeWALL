@@ -12,11 +12,154 @@ const AnimeWallAPI = (function () {
   'use strict';
 
   // ========================================================================
-  // Configuration — change API_BASE_URL for production deployment
+  // Environment-Driven Configuration & URL Normalization
   // ========================================================================
-  const API_BASE_URL =
-    (window.ANIMEWALL_API_BASE_URL) ||
-    'http://127.0.0.1:8000/api';
+  const DEV_DEFAULT_API_BASE_URL = 'http://127.0.0.1:8000/api';
+  const _LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+  const _PLACEHOLDER_MARKERS = ['REPLACE_WITH', 'YOUR_DOMAIN', 'YOUR_API', 'YOUR_APP_DOMAIN', 'YOUR_API_DOMAIN'];
+
+  function _isLocalHost(hostname, protocol) {
+    const cleanHost = String(hostname || '').trim().toLowerCase();
+    const cleanProto = String(protocol || '').trim().toLowerCase();
+    return cleanProto === 'file:' || _LOCAL_HOSTNAMES.has(cleanHost);
+  }
+
+  function _containsPlaceholder(value) {
+    const upper = String(value || '').toUpperCase();
+    return _PLACEHOLDER_MARKERS.some((marker) => upper.includes(marker));
+  }
+
+  function normalizeApiBaseUrl(rawUrl, options = {}) {
+    const trimmed = String(rawUrl || '').trim();
+    if (!trimmed) {
+      throw new Error('ANIMEWALL_API_BASE_URL cannot be empty.');
+    }
+    if (_containsPlaceholder(trimmed)) {
+      throw new Error('ANIMEWALL_API_BASE_URL contains an unreplaced placeholder value.');
+    }
+
+    const isProduction = Boolean(options.isProduction);
+    const originHint = options.origin || (typeof window !== 'undefined' && window.location ? window.location.origin : '');
+
+    // Relative same-origin path (e.g. "/api" or "/api/")
+    if (trimmed.startsWith('/')) {
+      if (trimmed.startsWith('//')) {
+        throw new Error('Relative ANIMEWALL_API_BASE_URL cannot start with "//".');
+      }
+      if (isProduction && originHint && originHint.startsWith('http://')) {
+        throw new Error('Production frontend over plain HTTP cannot use same-origin API base URL; configure HTTPS.');
+      }
+      let cleanRel = trimmed.replace(/\/+$/, '') || '/api';
+      cleanRel = cleanRel.replace(/(?:\/api)+$/, '/api');
+      return cleanRel;
+    }
+
+    let parsed;
+    try {
+      parsed = new URL(trimmed);
+    } catch (_e) {
+      throw new Error(`Invalid ANIMEWALL_API_BASE_URL: "${trimmed}".`);
+    }
+
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('ANIMEWALL_API_BASE_URL must use https://, http:// (dev only), or a relative /api path.');
+    }
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+      throw new Error('ANIMEWALL_API_BASE_URL must not contain credentials, query strings, or hash fragments.');
+    }
+    if (isProduction) {
+      if (parsed.protocol !== 'https:') {
+        throw new Error('Production ANIMEWALL_API_BASE_URL must use https://.');
+      }
+      if (_isLocalHost(parsed.hostname, parsed.protocol) || parsed.hostname === '0.0.0.0') {
+        throw new Error('Production ANIMEWALL_API_BASE_URL cannot point to localhost or loopback hosts.');
+      }
+    }
+
+    let cleanPath = parsed.pathname.replace(/\/+$/, '');
+    cleanPath = cleanPath.replace(/(?:\/api)+$/, '/api');
+    if (!cleanPath) {
+      cleanPath = '/api';
+    }
+    return `${parsed.origin}${cleanPath}`;
+  }
+
+  function _readMetaConfiguredUrl() {
+    if (typeof document === 'undefined') return '';
+    const meta = document.querySelector('meta[name="animewall-api-base-url"]');
+    return meta && typeof meta.content === 'string' ? meta.content.trim() : '';
+  }
+
+  function resolveApiConfig(options = {}) {
+    const loc = (typeof window !== 'undefined' && window.location) ? window.location : {};
+    const hostname = options.hostname !== undefined ? options.hostname : (loc.hostname || '');
+    const protocol = options.protocol !== undefined ? options.protocol : (loc.protocol || '');
+    const origin = options.origin !== undefined ? options.origin : (loc.origin || '');
+    const explicitEnv = options.env !== undefined
+      ? String(options.env).trim().toLowerCase()
+      : (typeof window !== 'undefined' && window.ANIMEWALL_ENV ? String(window.ANIMEWALL_ENV).trim().toLowerCase() : '');
+
+    const isLocal = _isLocalHost(hostname, protocol);
+    const isProduction = explicitEnv === 'production' || (hostname !== '' && !isLocal);
+
+    const winConfigured = (typeof window !== 'undefined')
+      ? (window.ANIMEWALL_API_BASE_URL || (window.ANIMEWALL_CONFIG && window.ANIMEWALL_CONFIG.apiBaseUrl) || '')
+      : '';
+    const rawCandidate = options.configuredUrl !== undefined
+      ? String(options.configuredUrl || '').trim()
+      : (String(winConfigured || '').trim() || (options.metaUrl !== undefined ? String(options.metaUrl || '').trim() : _readMetaConfiguredUrl()));
+
+    if (!rawCandidate) {
+      if (isProduction) {
+        return {
+          apiBaseUrl: null,
+          isProduction: true,
+          configError: 'Production API configuration error: ANIMEWALL_API_BASE_URL is missing. Set js/config.js or <meta name="animewall-api-base-url">.',
+        };
+      }
+      return {
+        apiBaseUrl: DEV_DEFAULT_API_BASE_URL,
+        isProduction: false,
+        configError: null,
+      };
+    }
+
+    try {
+      const normalized = normalizeApiBaseUrl(rawCandidate, { isProduction, origin });
+      return {
+        apiBaseUrl: normalized,
+        isProduction,
+        configError: null,
+      };
+    } catch (err) {
+      return {
+        apiBaseUrl: null,
+        isProduction,
+        configError: `API configuration error: ${err && err.message ? err.message : 'Invalid ANIMEWALL_API_BASE_URL.'}`,
+      };
+    }
+  }
+
+  function buildRequestUrl(baseUrl, path) {
+    if (!baseUrl) {
+      throw new ApiError(0, 'API_CONFIG_ERROR', 'API base URL is not configured.', null, null);
+    }
+    const cleanBase = String(baseUrl).replace(/\/+$/, '');
+    const rawPath = String(path || '');
+    const cleanPath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+
+    if (/\/api$/i.test(cleanBase) && (cleanPath === '/api' || cleanPath.startsWith('/api/'))) {
+      return `${cleanBase}${cleanPath.slice(4)}`;
+    }
+    return `${cleanBase}${cleanPath}`;
+  }
+
+  const _resolvedConfig = resolveApiConfig();
+  const API_BASE_URL = _resolvedConfig.apiBaseUrl;
+  const API_CONFIG_ERROR = _resolvedConfig.configError;
+  if (API_CONFIG_ERROR && typeof console !== 'undefined' && typeof console.error === 'function') {
+    console.error('[AnimeWallAPI]', API_CONFIG_ERROR);
+  }
 
   // ========================================================================
   // Structured API Error
@@ -56,10 +199,20 @@ const AnimeWallAPI = (function () {
    * @returns {Promise<any>} Parsed JSON response
    */
   async function request(method, path, options = {}) {
+    if (API_CONFIG_ERROR || !API_BASE_URL) {
+      throw new ApiError(
+        0,
+        'API_CONFIG_ERROR',
+        API_CONFIG_ERROR || 'Production API base URL is not configured.',
+        null,
+        null
+      );
+    }
+
     const { body, params, auth } = options;
 
-    // Build URL with query params
-    let url = `${API_BASE_URL}${path}`;
+    // Build URL with query params without duplicating "/api"
+    let url = buildRequestUrl(API_BASE_URL, path);
     if (params && typeof params === 'object') {
       const qs = new URLSearchParams();
       for (const [key, value] of Object.entries(params)) {
@@ -320,6 +473,11 @@ const AnimeWallAPI = (function () {
   return {
     API_BASE_URL,
     ApiError,
+    isConfigured: function () { return Boolean(API_BASE_URL && !API_CONFIG_ERROR); },
+    getConfigError: function () { return API_CONFIG_ERROR; },
+    resolveApiConfig,
+    normalizeApiBaseUrl,
+    buildRequestUrl,
     request,
     categories,
     wallpapers,

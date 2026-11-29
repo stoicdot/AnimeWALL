@@ -2,7 +2,7 @@
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -20,7 +20,8 @@ from app.schemas.wallpaper import (
     DownloadResponse, WallpaperCreate, WallpaperDetailResponse,
     WallpaperFiltersResponse, WallpaperListResponse, WallpaperRead,
 )
-from app.services.rights import evaluate_wallpaper_rights
+from app.services.rate_limit import enforce_download_rate_limit, enforce_view_rate_limit
+from app.services.rights import evaluate_wallpaper_rights, public_wallpaper_rights_filters
 from app.services.serializers import wallpaper_to_read
 from app.services.storage import StorageError, create_signed_image_url
 from app.services.wallpapers import (
@@ -79,19 +80,24 @@ async def get_related(public_id: str, limit: int = Query(default=8, ge=1, le=24)
 
 @router.post("/{public_id}/downloads", response_model=DownloadResponse, summary="Create a short-lived wallpaper download URL")
 async def request_download(
+    request: Request,
     public_id: str,
     variant: Literal["original", "2k", "1080p", "mobile"] = Query(default="original"),
     session: AsyncSession = Depends(get_db),
     current_user: User | None = Depends(get_optional_current_user),
 ) -> DownloadResponse:
+    await enforce_download_rate_limit(request, current_user.id if current_user else None)
     stmt = select(Wallpaper).join(Category, Wallpaper.category_id == Category.id).options(
         selectinload(Wallpaper.assets), selectinload(Wallpaper.rights_records)
     ).where(
-        Category.is_active.is_(True), Wallpaper.public_id == public_id, Wallpaper.is_active.is_(True),
-        Wallpaper.rights_verified.is_(True), Wallpaper.deleted_at.is_(None),
+        Category.is_active.is_(True), Wallpaper.public_id == public_id,
+        Wallpaper.is_active.is_(True), Wallpaper.rights_verified.is_(True), Wallpaper.deleted_at.is_(None),
     )
     wallpaper = await session.scalar(stmt)
     if wallpaper is None:
+        raise APIError(404, "WALLPAPER_NOT_FOUND", "The requested wallpaper does not exist.")
+    display_decision = evaluate_wallpaper_rights(wallpaper.rights_records, {"artwork"}, purpose="display")
+    if not display_decision.allowed:
         raise APIError(404, "WALLPAPER_NOT_FOUND", "The requested wallpaper does not exist.")
     decision = evaluate_wallpaper_rights(wallpaper.rights_records, {"artwork"}, purpose="download")
     if not decision.allowed:
@@ -110,13 +116,14 @@ async def request_download(
 
 
 @router.post("/{public_id}/views", status_code=202, summary="Record a wallpaper detail view")
-async def record_view(public_id: str, session: AsyncSession = Depends(get_db)) -> dict[str, object]:
+async def record_view(request: Request, public_id: str, session: AsyncSession = Depends(get_db)) -> dict[str, object]:
+    await enforce_view_rate_limit(request)
     result = await session.execute(
         update(Wallpaper)
         .where(
             Wallpaper.public_id == public_id,
-            Wallpaper.is_active.is_(True), Wallpaper.rights_verified.is_(True),
-            Wallpaper.deleted_at.is_(None), Wallpaper.category.has(Category.is_active.is_(True)),
+            *public_wallpaper_rights_filters(),
+            Wallpaper.category.has(Category.is_active.is_(True)),
         )
         .values(view_count=Wallpaper.view_count + 1)
     )

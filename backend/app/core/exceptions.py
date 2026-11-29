@@ -20,12 +20,14 @@ class APIError(Exception):
         code: str,
         message: str,
         details: Any = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
         self.details = details
+        self.headers = headers
 
 
 def error_body(
@@ -48,6 +50,7 @@ async def api_error_handler(request: Request, exc: APIError) -> JSONResponse:
     return JSONResponse(
         status_code=exc.status_code,
         content=error_body(request, exc.code, exc.message, exc.details),
+        headers=exc.headers,
     )
 
 

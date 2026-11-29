@@ -119,7 +119,14 @@ async def download_image_bytes(*, bucket: str, object_path: str) -> bytes:
         raise StorageError("Image download from storage failed.") from None
 
 
-async def upload_image(*, file_bytes: bytes, object_path: str, content_type: str, bucket: str | None = None) -> str:
+async def upload_image(
+    *,
+    file_bytes: bytes,
+    object_path: str,
+    content_type: str,
+    bucket: str | None = None,
+    cache_control: str | None = None,
+) -> str:
     """Upload validated image bytes and return the storage object path."""
     _validate_object_path(object_path)
     if not file_bytes:
@@ -127,12 +134,16 @@ async def upload_image(*, file_bytes: bytes, object_path: str, content_type: str
     if content_type not in ALLOWED_CONTENT_TYPES:
         raise StorageError("Unsupported image content type.")
 
+    file_options = {"content-type": content_type, "upsert": "false"}
+    if cache_control is not None:
+        file_options["cache-control"] = str(cache_control)
+
     def _upload() -> None:
         client = get_storage_client()
         client.storage.from_(bucket or settings.supabase_storage_bucket).upload(
             path=object_path,
             file=file_bytes,
-            file_options={"content-type": content_type, "upsert": "false"},
+            file_options=file_options,
         )
 
     try:

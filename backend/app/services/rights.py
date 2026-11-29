@@ -3,8 +3,12 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Literal, Sequence
+from typing import Any, Literal, Sequence
 
+from sqlalchemy import func, inspect
+from sqlalchemy.exc import NoInspectionAvailable
+
+from app.models.wallpaper import Wallpaper
 from app.models.wallpaper_rights import WallpaperRights
 
 
@@ -130,3 +134,76 @@ def evaluate_wallpaper_rights(
         allowed=len(reasons) == 0,
         reasons=tuple(reasons),
     )
+
+
+def public_wallpaper_rights_filters(now: datetime | None = None) -> tuple[Any, ...]:
+    """SQLAlchemy filters enforcing active, verified, and currently unexpired display rights."""
+    current_time = now or datetime.now(timezone.utc)
+    if current_time.tzinfo is None or current_time.utcoffset() is None:
+        raise ValueError("'now' must be timezone-aware.")
+
+    has_artwork_record = Wallpaper.rights_records.any(
+        WallpaperRights.rights_type == "artwork"
+    )
+    has_invalid_or_expired_record = Wallpaper.rights_records.any(
+        (WallpaperRights.status != "verified")
+        | WallpaperRights.public_display_allowed.is_(False)
+        | (WallpaperRights.territory_scope != "worldwide")
+        | WallpaperRights.granted_at.is_(None)
+        | (WallpaperRights.granted_at > current_time)
+        | (
+            WallpaperRights.expires_at.is_not(None)
+            & (WallpaperRights.expires_at <= current_time)
+        )
+        | (
+            WallpaperRights.attribution_required.is_(True)
+            & (
+                WallpaperRights.required_credit.is_(None)
+                | (func.btrim(WallpaperRights.required_credit) == "")
+            )
+        )
+    )
+    return (
+        Wallpaper.is_active.is_(True),
+        Wallpaper.rights_verified.is_(True),
+        Wallpaper.deleted_at.is_(None),
+        has_artwork_record,
+        ~has_invalid_or_expired_record,
+    )
+
+
+def is_wallpaper_publicly_displayable(
+    wallpaper: Wallpaper | Any,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """Verify in-memory that a wallpaper, its category, and all rights allow public display."""
+    if not wallpaper:
+        return False
+    category = getattr(wallpaper, "category", None)
+    if (
+        not getattr(wallpaper, "is_active", False)
+        or not getattr(wallpaper, "rights_verified", False)
+        or getattr(wallpaper, "deleted_at", None) is not None
+        or category is None
+        or not getattr(category, "is_active", False)
+    ):
+        return False
+
+    try:
+        state = inspect(wallpaper)
+    except NoInspectionAvailable:
+        rights_records = getattr(wallpaper, "rights_records", None)
+        if rights_records is None:
+            return False
+    else:
+        if "rights_records" in state.unloaded:
+            return False
+        rights_records = wallpaper.rights_records
+
+    return evaluate_wallpaper_rights(
+        rights_records,
+        {"artwork"},
+        purpose="display",
+        now=now,
+    ).allowed

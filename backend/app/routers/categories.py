@@ -9,6 +9,7 @@ from app.database import get_db
 from app.models.category import Category
 from app.models.wallpaper import Wallpaper
 from app.schemas.category import CategoryListResponse, CategoryRead
+from app.services.rights import public_wallpaper_rights_filters
 from app.services.storage import get_public_image_url
 from app.core.config import settings
 
@@ -34,9 +35,7 @@ async def list_categories(
             Wallpaper,
             and_(
                 Wallpaper.category_id == Category.id,
-                Wallpaper.is_active.is_(True),
-                Wallpaper.rights_verified.is_(True),
-                Wallpaper.deleted_at.is_(None),
+                *public_wallpaper_rights_filters(),
             ),
         )
         .where(Category.is_active.is_(True))
@@ -72,8 +71,7 @@ async def get_category(slug: str, session: AsyncSession = Depends(get_db)) -> Ca
         select(Category, func.count(Wallpaper.id).label("wallpaper_count"))
         .outerjoin(Wallpaper, and_(
             Wallpaper.category_id == Category.id,
-            Wallpaper.is_active.is_(True), Wallpaper.rights_verified.is_(True),
-            Wallpaper.deleted_at.is_(None),
+            *public_wallpaper_rights_filters(),
         ))
         .where(Category.slug == slug, Category.is_active.is_(True))
         .group_by(Category.id)

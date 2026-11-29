@@ -13,6 +13,7 @@ from app.models.collection import Collection, CollectionWallpaper
 from app.models.user import User
 from app.models.wallpaper import Wallpaper
 from app.schemas.wallpaper import WallpaperCreate, WallpaperListResponse
+from app.services.rights import public_wallpaper_rights_filters
 from app.services.serializers import wallpaper_to_read
 
 
@@ -60,7 +61,7 @@ async def list_public_wallpapers(
     sort: str = "latest",
 ) -> WallpaperListResponse:
     """Return published, rights-verified wallpapers with safe whitelisted filters."""
-    filters = [Wallpaper.is_active.is_(True), Wallpaper.rights_verified.is_(True), Wallpaper.deleted_at.is_(None), Category.is_active.is_(True)]
+    filters = [*public_wallpaper_rights_filters(), Category.is_active.is_(True)]
     if category_id is not None:
         filters.append(Wallpaper.category_id == category_id)
     if category:
@@ -111,8 +112,7 @@ async def list_public_wallpapers(
 async def get_public_wallpaper(session: AsyncSession, *, public_id: str) -> Wallpaper:
     """Return one published and rights-verified wallpaper."""
     statement = select(Wallpaper).join(Category, Wallpaper.category_id == Category.id).options(selectinload(Wallpaper.assets), selectinload(Wallpaper.category)).where(
-        Category.is_active.is_(True), Wallpaper.public_id == public_id, Wallpaper.is_active.is_(True),
-        Wallpaper.rights_verified.is_(True), Wallpaper.deleted_at.is_(None),
+        Category.is_active.is_(True), Wallpaper.public_id == public_id, *public_wallpaper_rights_filters(),
     )
     wallpaper = await session.scalar(statement)
     if wallpaper is None:
@@ -123,8 +123,7 @@ async def get_public_wallpaper(session: AsyncSession, *, public_id: str) -> Wall
 async def get_related_wallpapers(session: AsyncSession, wallpaper: Wallpaper, *, limit: int = 8) -> list:
     """Return related published wallpapers from the same category/anime."""
     statement = select(Wallpaper).join(Category, Wallpaper.category_id == Category.id).options(selectinload(Wallpaper.assets), selectinload(Wallpaper.category)).where(
-        Category.is_active.is_(True), Wallpaper.id != wallpaper.id, Wallpaper.is_active.is_(True),
-        Wallpaper.rights_verified.is_(True), Wallpaper.deleted_at.is_(None),
+        Category.is_active.is_(True), Wallpaper.id != wallpaper.id, *public_wallpaper_rights_filters(),
         (Wallpaper.category_id == wallpaper.category_id) | (Wallpaper.anime_name == wallpaper.anime_name),
     ).order_by(Wallpaper.is_featured.desc(), Wallpaper.download_count.desc(), Wallpaper.created_at.desc()).limit(limit)
     rows = (await session.scalars(statement)).all()
@@ -133,7 +132,7 @@ async def get_related_wallpapers(session: AsyncSession, wallpaper: Wallpaper, *,
 
 async def get_wallpaper_filters(session: AsyncSession) -> dict[str, list[str]]:
     """Get current filter options from published records."""
-    common = (Wallpaper.is_active.is_(True), Wallpaper.rights_verified.is_(True), Wallpaper.deleted_at.is_(None))
+    common = public_wallpaper_rights_filters()
     anime = (await session.scalars(select(Wallpaper.anime_name).join(Category, Wallpaper.category_id == Category.id).where(*common, Category.is_active.is_(True)).distinct().order_by(Wallpaper.anime_name))).all()
     resolutions = (await session.scalars(select(Wallpaper.resolution_label).join(Category, Wallpaper.category_id == Category.id).where(*common, Category.is_active.is_(True)).distinct().order_by(Wallpaper.resolution_label))).all()
     orientations = (await session.scalars(select(Wallpaper.orientation).join(Category, Wallpaper.category_id == Category.id).where(*common, Category.is_active.is_(True)).distinct().order_by(Wallpaper.orientation))).all()
