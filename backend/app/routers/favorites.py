@@ -13,6 +13,7 @@ from app.models.favorite import Favorite
 from app.models.user import User
 from app.models.wallpaper import Wallpaper
 from app.schemas.favorite import FavoriteListResponse, FavoriteMutationResponse, FavoriteRead
+from app.services.rights import public_wallpaper_rights_filters
 from app.services.serializers import wallpaper_to_read
 
 router = APIRouter(prefix="/favorites", tags=["Favorites"])
@@ -23,8 +24,7 @@ async def list_favorites(session: AsyncSession = Depends(get_db), current_user: 
     stmt = select(Favorite, Wallpaper).join(Wallpaper, Wallpaper.id == Favorite.wallpaper_id).join(Category, Wallpaper.category_id == Category.id).options(
         selectinload(Wallpaper.assets), selectinload(Wallpaper.category)
     ).where(
-        Favorite.user_id == current_user.id, Category.is_active.is_(True), Wallpaper.is_active.is_(True),
-        Wallpaper.rights_verified.is_(True), Wallpaper.deleted_at.is_(None),
+        Favorite.user_id == current_user.id, Category.is_active.is_(True), *public_wallpaper_rights_filters(),
     ).order_by(Favorite.created_at.desc())
     rows = (await session.execute(stmt)).all()
     data = [FavoriteRead(id=favorite.id, created_at=favorite.created_at, wallpaper=wallpaper_to_read(wallpaper)) for favorite, wallpaper in rows]
@@ -34,8 +34,7 @@ async def list_favorites(session: AsyncSession = Depends(get_db), current_user: 
 @router.post("/{public_id}", response_model=FavoriteMutationResponse, status_code=status.HTTP_200_OK)
 async def add_favorite(public_id: str, session: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)) -> FavoriteMutationResponse:
     wallpaper = await session.scalar(select(Wallpaper).join(Category, Wallpaper.category_id == Category.id).where(
-        Category.is_active.is_(True), Wallpaper.public_id == public_id,
-        Wallpaper.is_active.is_(True), Wallpaper.rights_verified.is_(True), Wallpaper.deleted_at.is_(None),
+        Category.is_active.is_(True), Wallpaper.public_id == public_id, *public_wallpaper_rights_filters(),
     ))
     if wallpaper is None:
         raise APIError(404, "WALLPAPER_NOT_FOUND", "The requested wallpaper does not exist.")

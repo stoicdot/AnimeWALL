@@ -1,7 +1,7 @@
 """Administrator-only moderation and content management APIs."""
 from datetime import datetime, timezone
 import logging
-from uuid import UUID
+from uuid import UUID, uuid4
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, status
@@ -29,7 +29,7 @@ from app.schemas.wallpaper import (
     WallpaperCreate, WallpaperPatch, WallpaperRead,
 )
 from app.services.collections import collection_to_read
-from app.services.rights import evaluate_wallpaper_rights
+from app.services.rights import evaluate_wallpaper_rights, public_wallpaper_rights_filters
 from app.services.serializers import wallpaper_to_read
 from app.services.image_validation import ImageValidationError, make_sanitized_variants
 from app.services.storage import StorageError, delete_image, download_image_bytes, upload_image
@@ -37,6 +37,7 @@ from app.core.config import settings
 from app.services.wallpapers import create_wallpaper
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
+PUBLIC_PREVIEW_CACHE_CONTROL = "60"
 
 
 class AssetInput(BaseModel):
@@ -155,6 +156,7 @@ async def _promote_staged_assets(wallpaper: Wallpaper) -> tuple[str | None, list
     except ImageValidationError as exc:
         raise APIError(422, "INVALID_STAGED_IMAGE", str(exc)) from None
     base = f"wallpapers/{wallpaper.public_id}"
+    preview_rev = f"r-{uuid4().hex[:8]}"
     existing_private = {
         asset.variant for asset in wallpaper.assets
         if asset.bucket == settings.supabase_originals_bucket and asset is not source
@@ -198,10 +200,11 @@ async def _promote_staged_assets(wallpaper: Wallpaper) -> tuple[str | None, list
             if variant in existing_public:
                 continue
             content, width, height, content_type = variants[variant]
-            path = f"{base}/{variant}.webp"
+            path = f"{base}/{preview_rev}/{variant}.webp"
             await upload_image(
                 file_bytes=content, object_path=path, content_type=content_type,
                 bucket=settings.supabase_previews_bucket,
+                cache_control=PUBLIC_PREVIEW_CACHE_CONTROL,
             )
             newly_uploaded.append((settings.supabase_previews_bucket, path))
             existing_public.add(variant)
@@ -224,6 +227,102 @@ async def _promote_staged_assets(wallpaper: Wallpaper) -> tuple[str | None, list
         raise
 
     return original_source_path, newly_uploaded
+
+
+async def _remove_public_preview_assets(
+    session: AsyncSession,
+    wallpaper: Wallpaper,
+) -> tuple[list[str], list[str]]:
+    """Remove public preview/thumbnail objects while preserving private originals for admin retention."""
+    removed_variants: list[str] = []
+    failed_variants: list[str] = []
+    public_assets = [
+        asset for asset in list(wallpaper.assets)
+        if asset.variant in {"preview", "thumbnail"} or asset.bucket == settings.supabase_previews_bucket
+    ]
+    for asset in public_assets:
+        try:
+            await delete_image(object_path=asset.object_path, bucket=asset.bucket)
+            await session.delete(asset)
+            if asset in wallpaper.assets:
+                wallpaper.assets.remove(asset)
+            removed_variants.append(asset.variant)
+        except StorageError:
+            logging.getLogger(__name__).warning(
+                "Could not remove revoked public preview object; public_id=%s variant=%s path=%s",
+                wallpaper.public_id,
+                asset.variant,
+                asset.object_path,
+            )
+            failed_variants.append(asset.variant)
+    if failed_variants:
+        wallpaper.storage_cleanup_pending = True
+    elif not wallpaper.deleted_at:
+        wallpaper.storage_cleanup_pending = False
+    return removed_variants, failed_variants
+
+
+async def _ensure_public_previews_from_original(wallpaper: Wallpaper) -> list[tuple[str, str]]:
+    """Regenerate versioned public preview/thumbnail assets from retained private originals if absent."""
+    public_variants = {
+        asset.variant for asset in wallpaper.assets
+        if asset.bucket == settings.supabase_previews_bucket
+    }
+    needed = [variant for variant in ("preview", "thumbnail") if variant not in public_variants]
+    if not needed:
+        return []
+
+    original_asset = next(
+        (
+            asset for asset in wallpaper.assets
+            if asset.variant == "original" and asset.bucket == settings.supabase_originals_bucket
+        ),
+        None,
+    )
+    if original_asset is None:
+        return []
+
+    try:
+        raw = await download_image_bytes(bucket=original_asset.bucket, object_path=original_asset.object_path)
+        variants = make_sanitized_variants(raw)
+    except StorageError:
+        raise APIError(503, "STORAGE_UNAVAILABLE", "Could not read private original image to regenerate public previews.") from None
+    except ImageValidationError as exc:
+        raise APIError(422, "INVALID_STAGED_IMAGE", str(exc)) from None
+
+    preview_rev = f"r-{uuid4().hex[:8]}"
+    newly_uploaded: list[tuple[str, str]] = []
+    try:
+        for variant in needed:
+            content, width, height, content_type = variants[variant]
+            path = f"wallpapers/{wallpaper.public_id}/{preview_rev}/{variant}.webp"
+            await upload_image(
+                file_bytes=content,
+                object_path=path,
+                content_type=content_type,
+                bucket=settings.supabase_previews_bucket,
+                cache_control=PUBLIC_PREVIEW_CACHE_CONTROL,
+            )
+            newly_uploaded.append((settings.supabase_previews_bucket, path))
+            wallpaper.assets.append(WallpaperAsset(
+                variant=variant,
+                bucket=settings.supabase_previews_bucket,
+                object_path=path,
+                width=width,
+                height=height,
+                content_type=content_type,
+                size_bytes=len(content),
+            ))
+    except Exception as exc:
+        for bucket, path in reversed(newly_uploaded):
+            try:
+                await delete_image(object_path=path, bucket=bucket)
+            except StorageError:
+                pass
+        if isinstance(exc, StorageError):
+            raise APIError(503, "STORAGE_UNAVAILABLE", "Could not upload regenerated public preview assets.") from None
+        raise
+    return newly_uploaded
 
 
 @router.get("/users", response_model=AdminUserListResponse, summary="Search and list user accounts")
@@ -379,6 +478,7 @@ async def patch_admin_wallpaper(
             setattr(wallpaper, key, value)
     if requested_publish is True:
         _require_display_rights(wallpaper)
+        newly_uploaded_previews = await _ensure_public_previews_from_original(wallpaper)
         public_variants = {
             asset.variant for asset in wallpaper.assets
             if asset.bucket == settings.supabase_previews_bucket
@@ -392,10 +492,23 @@ async def patch_admin_wallpaper(
         wallpaper.moderated_by = admin.id
         wallpaper.moderated_at = datetime.now(timezone.utc)
     elif requested_publish is False:
+        newly_uploaded_previews = []
         wallpaper.is_active = False
+        wallpaper.is_featured = False
+    else:
+        newly_uploaded_previews = []
     if wallpaper.is_featured and not wallpaper.is_active:
         raise APIError(409, "FEATURED_WALLPAPER_MUST_BE_PUBLISHED", "Only published wallpapers can be featured.")
-    await session.commit()
+    try:
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        for bucket, path in reversed(newly_uploaded_previews):
+            try:
+                await delete_image(object_path=path, bucket=bucket)
+            except StorageError:
+                pass
+        raise
     return MessageResponse(data={"public_id": public_id, "updated": True, "is_active": wallpaper.is_active})
 
 
@@ -410,19 +523,29 @@ async def delete_admin_wallpaper(public_id: str, session: AsyncSession = Depends
     return MessageResponse(data={"public_id": public_id, "deleted": True, "storage_cleanup_pending": True})
 
 
-@router.post("/wallpapers/{public_id}/cleanup-storage", response_model=MessageResponse, summary="Retry storage cleanup for a soft-deleted wallpaper")
+@router.post("/wallpapers/{public_id}/cleanup-storage", response_model=MessageResponse, summary="Retry storage cleanup for a soft-deleted or revoked wallpaper")
 async def cleanup_deleted_wallpaper_storage(public_id: str, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
-    wallpaper = await session.scalar(select(Wallpaper).options(selectinload(Wallpaper.assets)).where(Wallpaper.public_id == public_id, Wallpaper.deleted_at.is_not(None)))
+    wallpaper = await session.scalar(
+        select(Wallpaper)
+        .options(selectinload(Wallpaper.assets))
+        .where(
+            Wallpaper.public_id == public_id,
+            (Wallpaper.deleted_at.is_not(None)) | (Wallpaper.storage_cleanup_pending.is_(True)),
+        )
+    )
     if wallpaper is None:
         raise APIError(404, "DELETED_WALLPAPER_NOT_FOUND", "The deleted wallpaper does not exist.")
-    failures = []
-    for asset in list(wallpaper.assets):
-        try:
-            await delete_image(object_path=asset.object_path, bucket=asset.bucket)
-            await session.delete(asset)
-        except StorageError:
-            failures.append(asset.variant)
-    wallpaper.storage_cleanup_pending = bool(failures)
+    if wallpaper.deleted_at is not None:
+        failures = []
+        for asset in list(wallpaper.assets):
+            try:
+                await delete_image(object_path=asset.object_path, bucket=asset.bucket)
+                await session.delete(asset)
+            except StorageError:
+                failures.append(asset.variant)
+        wallpaper.storage_cleanup_pending = bool(failures)
+    else:
+        _, failures = await _remove_public_preview_assets(session, wallpaper)
     await session.commit()
     if failures:
         raise APIError(503, "STORAGE_CLEANUP_INCOMPLETE", "Some storage objects could not be deleted; cleanup remains pending.", {"failed_variants": failures})
@@ -491,8 +614,74 @@ async def review_rights_record(rights_id: UUID, payload: RightsReviewRequest, se
     record.review_notes = payload.review_notes
     record.reviewed_by = admin.id
     record.reviewed_at = datetime.now(timezone.utc)
+    await session.flush()
+
+    wallpaper = await session.scalar(
+        select(Wallpaper)
+        .options(selectinload(Wallpaper.assets), selectinload(Wallpaper.rights_records))
+        .where(Wallpaper.id == record.wallpaper_id)
+    )
+    removed_previews: list[str] = []
+    failed_previews: list[str] = []
+    if wallpaper is not None:
+        display_decision = evaluate_wallpaper_rights(wallpaper.rights_records, {"artwork"}, purpose="display")
+        if not display_decision.allowed:
+            wallpaper.rights_verified = False
+            wallpaper.is_active = False
+            wallpaper.is_featured = False
+            if payload.status == "rejected" and wallpaper.submission_status == "pending":
+                wallpaper.submission_status = "rejected"
+            wallpaper.moderated_by = admin.id
+            wallpaper.moderated_at = datetime.now(timezone.utc)
+            removed_previews, failed_previews = await _remove_public_preview_assets(session, wallpaper)
+
     await session.commit()
-    return MessageResponse(data={"rights_record_id": str(rights_id), "status": record.status})
+    return MessageResponse(data={
+        "rights_record_id": str(rights_id),
+        "status": record.status,
+        "wallpaper_public_id": wallpaper.public_id if wallpaper else None,
+        "wallpaper_active": wallpaper.is_active if wallpaper else None,
+        "rights_verified": wallpaper.rights_verified if wallpaper else None,
+        "public_previews_removed": removed_previews,
+        "failed_preview_removals": failed_previews,
+        "storage_cleanup_pending": wallpaper.storage_cleanup_pending if wallpaper else False,
+    })
+
+
+@router.post("/rights/cleanup-expired", response_model=MessageResponse, summary="Deactivate expired wallpapers and remove their public previews")
+async def cleanup_expired_rights_wallpapers(session: AsyncSession = Depends(get_db), admin: User = Depends(get_current_admin)) -> MessageResponse:
+    stmt = (
+        select(Wallpaper)
+        .options(selectinload(Wallpaper.assets), selectinload(Wallpaper.rights_records))
+        .where(
+            Wallpaper.deleted_at.is_(None),
+            (Wallpaper.is_active.is_(True)) | (Wallpaper.rights_verified.is_(True)),
+        )
+    )
+    candidates = (await session.scalars(stmt)).all()
+    deactivated: list[str] = []
+    previews_removed_total = 0
+    cleanup_failures: list[str] = []
+    for wallpaper in candidates:
+        decision = evaluate_wallpaper_rights(wallpaper.rights_records, {"artwork"}, purpose="display")
+        if not decision.allowed:
+            wallpaper.rights_verified = False
+            wallpaper.is_active = False
+            wallpaper.is_featured = False
+            wallpaper.moderated_by = admin.id
+            wallpaper.moderated_at = datetime.now(timezone.utc)
+            removed, failed = await _remove_public_preview_assets(session, wallpaper)
+            previews_removed_total += len(removed)
+            if failed:
+                cleanup_failures.append(wallpaper.public_id)
+            deactivated.append(wallpaper.public_id)
+    await session.commit()
+    return MessageResponse(data={
+        "deactivated_count": len(deactivated),
+        "deactivated_public_ids": deactivated,
+        "previews_removed_count": previews_removed_total,
+        "cleanup_pending_public_ids": cleanup_failures,
+    })
 
 
 @router.post("/categories", response_model=MessageResponse, status_code=201)
@@ -566,8 +755,7 @@ async def deactivate_collection(slug: str, session: AsyncSession = Depends(get_d
 async def add_collection_wallpaper(slug: str, payload: CollectionWallpaperInput, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
     collection = await session.scalar(select(Collection).where(Collection.slug == slug))
     wallpaper = await session.scalar(select(Wallpaper).where(
-        Wallpaper.public_id == payload.wallpaper_public_id, Wallpaper.is_active.is_(True),
-        Wallpaper.rights_verified.is_(True), Wallpaper.deleted_at.is_(None),
+        Wallpaper.public_id == payload.wallpaper_public_id, *public_wallpaper_rights_filters(),
     ))
     if collection is None or wallpaper is None:
         raise APIError(404, "COLLECTION_OR_WALLPAPER_NOT_FOUND", "The collection or published wallpaper does not exist.")

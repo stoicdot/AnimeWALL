@@ -21,6 +21,7 @@ from app.models.wallpaper_asset import WallpaperAsset
 from app.models.wallpaper_rights import WallpaperRights
 from app.schemas.wallpaper import WallpaperCreate
 from app.services.image_validation import ImageValidationError, make_sanitized_variants, validate_image
+from app.services.rate_limit import enforce_submission_rate_limit
 from app.services.serializers import wallpaper_to_read
 from app.services.storage import StorageError, delete_image, upload_image
 
@@ -57,6 +58,7 @@ def _parse_datetime(value: object) -> datetime | None:
 )
 async def create_submission(request: Request, session: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)) -> dict[str, object]:
     """Accept multipart form metadata + image; store the original privately for moderation."""
+    await enforce_submission_rate_limit(request, current_user.id)
     try:
         form = await request.form()
     except Exception:

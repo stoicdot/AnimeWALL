@@ -42,6 +42,7 @@ pytest==9.2.0
 pytest-asyncio==1.5.0
 python-dotenv==1.2.4
 realtime==2.34.1
+redis==7.4.1
 SQLAlchemy==2.1.8
 starlette==1.10.0
 storage3==2.34.1
