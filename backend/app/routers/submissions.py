@@ -20,7 +20,7 @@ from app.models.wallpaper import Wallpaper
 from app.models.wallpaper_asset import WallpaperAsset
 from app.models.wallpaper_rights import WallpaperRights
 from app.schemas.wallpaper import WallpaperCreate
-from app.services.image_validation import ImageValidationError, make_sanitized_variants, validate_image
+from app.services.image_validation import ImageValidationError, make_sanitized_original, validate_image
 from app.services.rate_limit import enforce_submission_rate_limit
 from app.services.serializers import wallpaper_to_read
 from app.services.storage import StorageError, delete_image, upload_image
@@ -73,7 +73,7 @@ async def create_submission(request: Request, session: AsyncSession = Depends(ge
         raise APIError(413, "IMAGE_TOO_LARGE", "Image size exceeds the 15 MB limit.")
     try:
         validate_image(file_bytes, content_type)
-        variants = make_sanitized_variants(file_bytes)
+        original_bytes, width, height, original_type = make_sanitized_original(file_bytes)
     except ImageValidationError as exc:
         raise APIError(422, "INVALID_IMAGE", str(exc)) from None
 
@@ -92,7 +92,6 @@ async def create_submission(request: Request, session: AsyncSession = Depends(ge
     if category is None:
         raise APIError(404, "CATEGORY_NOT_FOUND", "A valid active category_slug or category_id is required.")
 
-    original_bytes, width, height, original_type = variants["original"]
     divisor = gcd(width, height)
     aspect_ratio = f"{width // divisor}:{height // divisor}"
     orientation = "ultrawide" if width / height > 2.1 else ("landscape" if width >= height else "portrait")

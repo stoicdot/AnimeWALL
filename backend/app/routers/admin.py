@@ -1,5 +1,6 @@
 """Administrator-only moderation and content management APIs."""
 from datetime import datetime, timezone
+import hashlib
 import logging
 from uuid import UUID, uuid4
 from typing import Literal
@@ -131,6 +132,21 @@ def _require_download_asset_when_permitted(wallpaper: Wallpaper) -> None:
         raise APIError(409, "DOWNLOAD_ASSET_REQUIRED", "A private original asset is required when download permission is enabled.")
 
 
+async def _cleanup_uploaded_objects(objects: list[tuple[str, str]], *, reason: str) -> None:
+    """Best-effort reverse cleanup of newly uploaded storage objects after failure."""
+    log = logging.getLogger(__name__)
+    for bucket, path in reversed(objects):
+        try:
+            await delete_image(object_path=path, bucket=bucket)
+        except StorageError:
+            log.error(
+                "Could not clean up storage object (%s); bucket=%s path=%s",
+                reason,
+                bucket,
+                path,
+            )
+
+
 async def _promote_staged_assets(wallpaper: Wallpaper) -> tuple[str | None, list[tuple[str, str]]]:
     """Promote staged upload into private downloads and public preview assets.
 
@@ -148,15 +164,15 @@ async def _promote_staged_assets(wallpaper: Wallpaper) -> tuple[str | None, list
         return None, []
 
     original_source_path = source.object_path
-    try:
-        raw = await download_image_bytes(bucket=source.bucket, object_path=source.object_path)
-        variants = make_sanitized_variants(raw)
-    except StorageError:
-        raise APIError(503, "STORAGE_UNAVAILABLE", "Could not read the private staged image.") from None
-    except ImageValidationError as exc:
-        raise APIError(422, "INVALID_STAGED_IMAGE", str(exc)) from None
-    base = f"wallpapers/{wallpaper.public_id}"
-    preview_rev = f"r-{uuid4().hex[:8]}"
+    source_snapshot = (
+        source.bucket,
+        source.object_path,
+        source.width,
+        source.height,
+        source.content_type,
+        source.size_bytes,
+        source.checksum_sha256,
+    )
     existing_private = {
         asset.variant for asset in wallpaper.assets
         if asset.bucket == settings.supabase_originals_bucket and asset is not source
@@ -165,41 +181,58 @@ async def _promote_staged_assets(wallpaper: Wallpaper) -> tuple[str | None, list
         asset.variant for asset in wallpaper.assets
         if asset.bucket == settings.supabase_previews_bucket
     }
-    newly_uploaded: list[tuple[str, str]] = []
-
-    # Private full-resolution and downloadable renditions.
     private_variants = ("original", "2k", "1080p", "mobile")
     public_variants = ("preview", "thumbnail")
+    needed_private = ["original"] + [variant for variant in ("2k", "1080p", "mobile") if variant not in existing_private]
+    needed_public = [variant for variant in public_variants if variant not in existing_public]
+
+    try:
+        raw = await download_image_bytes(bucket=source.bucket, object_path=source.object_path)
+        variants = make_sanitized_variants(
+            raw,
+            variants=(*needed_private, *needed_public),
+            reuse_clean_webp_original=True,
+        )
+    except StorageError:
+        raise APIError(503, "STORAGE_UNAVAILABLE", "Could not read the private staged image.") from None
+    except ImageValidationError as exc:
+        raise APIError(422, "INVALID_STAGED_IMAGE", str(exc)) from None
+
+    base = f"wallpapers/{wallpaper.public_id}"
+    preview_rev = f"r-{uuid4().hex[:8]}"
+    newly_uploaded: list[tuple[str, str]] = []
+    pending_assets: list[WallpaperAsset] = []
+    promoted_original_meta: tuple[str, int, int, str, int, str] | None = None
+
     try:
         for variant in private_variants:
-            if variant in existing_private and variant != "original":
+            if variant not in needed_private:
                 continue
             content, width, height, content_type = variants[variant]
+            checksum = hashlib.sha256(content).hexdigest()
+            size_bytes = len(content)
             path = f"{base}/{variant}.webp"
             await upload_image(
                 file_bytes=content, object_path=path, content_type=content_type,
                 bucket=settings.supabase_originals_bucket,
             )
             newly_uploaded.append((settings.supabase_originals_bucket, path))
-            existing_private.add(variant)
             if variant == "original":
-                source.bucket = settings.supabase_originals_bucket
-                source.object_path = path
-                source.width = width
-                source.height = height
-                source.content_type = content_type
-                source.size_bytes = len(content)
+                promoted_original_meta = (path, width, height, content_type, size_bytes, checksum)
             else:
-                wallpaper.assets.append(WallpaperAsset(
+                pending_assets.append(WallpaperAsset(
                     variant=variant, bucket=settings.supabase_originals_bucket,
                     object_path=path, width=width, height=height,
-                    content_type=content_type, size_bytes=len(content),
+                    content_type=content_type, size_bytes=size_bytes,
+                    checksum_sha256=checksum,
                 ))
 
         for variant in public_variants:
-            if variant in existing_public:
+            if variant not in needed_public:
                 continue
             content, width, height, content_type = variants[variant]
+            checksum = hashlib.sha256(content).hexdigest()
+            size_bytes = len(content)
             path = f"{base}/{preview_rev}/{variant}.webp"
             await upload_image(
                 file_bytes=content, object_path=path, content_type=content_type,
@@ -207,24 +240,37 @@ async def _promote_staged_assets(wallpaper: Wallpaper) -> tuple[str | None, list
                 cache_control=PUBLIC_PREVIEW_CACHE_CONTROL,
             )
             newly_uploaded.append((settings.supabase_previews_bucket, path))
-            existing_public.add(variant)
-            wallpaper.assets.append(WallpaperAsset(
+            pending_assets.append(WallpaperAsset(
                 variant=variant, bucket=settings.supabase_previews_bucket,
                 object_path=path, width=width, height=height,
-                content_type=content_type, size_bytes=len(content),
+                content_type=content_type, size_bytes=size_bytes,
+                checksum_sha256=checksum,
             ))
     except Exception as exc:
-        for bucket, path in reversed(newly_uploaded):
-            try:
-                await delete_image(object_path=path, bucket=bucket)
-            except StorageError:
-                logging.getLogger(__name__).error(
-                    "Could not clean up a partially promoted object; bucket=%s path=%s",
-                    bucket, path,
-                )
+        (
+            source.bucket,
+            source.object_path,
+            source.width,
+            source.height,
+            source.content_type,
+            source.size_bytes,
+            source.checksum_sha256,
+        ) = source_snapshot
+        await _cleanup_uploaded_objects(newly_uploaded, reason="partial promotion")
         if isinstance(exc, StorageError):
             raise APIError(503, "STORAGE_UNAVAILABLE", "Could not prepare all image variants for publishing.") from None
         raise
+
+    if promoted_original_meta is not None:
+        orig_path, orig_w, orig_h, orig_ct, orig_size, orig_sha = promoted_original_meta
+        source.bucket = settings.supabase_originals_bucket
+        source.object_path = orig_path
+        source.width = orig_w
+        source.height = orig_h
+        source.content_type = orig_ct
+        source.size_bytes = orig_size
+        source.checksum_sha256 = orig_sha
+    wallpaper.assets.extend(pending_assets)
 
     return original_source_path, newly_uploaded
 
@@ -284,7 +330,7 @@ async def _ensure_public_previews_from_original(wallpaper: Wallpaper) -> list[tu
 
     try:
         raw = await download_image_bytes(bucket=original_asset.bucket, object_path=original_asset.object_path)
-        variants = make_sanitized_variants(raw)
+        variants = make_sanitized_variants(raw, variants=needed)
     except StorageError:
         raise APIError(503, "STORAGE_UNAVAILABLE", "Could not read private original image to regenerate public previews.") from None
     except ImageValidationError as exc:
@@ -292,9 +338,12 @@ async def _ensure_public_previews_from_original(wallpaper: Wallpaper) -> list[tu
 
     preview_rev = f"r-{uuid4().hex[:8]}"
     newly_uploaded: list[tuple[str, str]] = []
+    pending_previews: list[WallpaperAsset] = []
     try:
         for variant in needed:
             content, width, height, content_type = variants[variant]
+            checksum = hashlib.sha256(content).hexdigest()
+            size_bytes = len(content)
             path = f"wallpapers/{wallpaper.public_id}/{preview_rev}/{variant}.webp"
             await upload_image(
                 file_bytes=content,
@@ -304,24 +353,22 @@ async def _ensure_public_previews_from_original(wallpaper: Wallpaper) -> list[tu
                 cache_control=PUBLIC_PREVIEW_CACHE_CONTROL,
             )
             newly_uploaded.append((settings.supabase_previews_bucket, path))
-            wallpaper.assets.append(WallpaperAsset(
+            pending_previews.append(WallpaperAsset(
                 variant=variant,
                 bucket=settings.supabase_previews_bucket,
                 object_path=path,
                 width=width,
                 height=height,
                 content_type=content_type,
-                size_bytes=len(content),
+                size_bytes=size_bytes,
+                checksum_sha256=checksum,
             ))
     except Exception as exc:
-        for bucket, path in reversed(newly_uploaded):
-            try:
-                await delete_image(object_path=path, bucket=bucket)
-            except StorageError:
-                pass
+        await _cleanup_uploaded_objects(newly_uploaded, reason="preview regeneration")
         if isinstance(exc, StorageError):
             raise APIError(503, "STORAGE_UNAVAILABLE", "Could not upload regenerated public preview assets.") from None
         raise
+    wallpaper.assets.extend(pending_previews)
     return newly_uploaded
 
 
@@ -412,29 +459,23 @@ async def moderate_submission(
     if payload.action == "approve":
         _require_display_rights(wallpaper)
         old_staging_path, promoted_objects = await _promote_staged_assets(wallpaper)
-        _require_download_asset_when_permitted(wallpaper)
-        wallpaper.rights_verified = True
-        wallpaper.is_active = True
-        wallpaper.submission_status = "approved"
-    else:
-        wallpaper.rights_verified = False
-        wallpaper.is_active = False
-        wallpaper.submission_status = "rejected"
-    wallpaper.moderated_by = admin.id
-    wallpaper.moderated_at = datetime.now(timezone.utc)
-    wallpaper.moderation_notes = payload.reviewer_note
     try:
+        if payload.action == "approve":
+            _require_download_asset_when_permitted(wallpaper)
+            wallpaper.rights_verified = True
+            wallpaper.is_active = True
+            wallpaper.submission_status = "approved"
+        else:
+            wallpaper.rights_verified = False
+            wallpaper.is_active = False
+            wallpaper.submission_status = "rejected"
+        wallpaper.moderated_by = admin.id
+        wallpaper.moderated_at = datetime.now(timezone.utc)
+        wallpaper.moderation_notes = payload.reviewer_note
         await session.commit()
     except Exception:
         await session.rollback()
-        for bucket, path in reversed(promoted_objects):
-            try:
-                await delete_image(object_path=path, bucket=bucket)
-            except StorageError:
-                logging.getLogger(__name__).error(
-                    "Could not remove promoted object after a failed moderation transaction; path=%s",
-                    path,
-                )
+        await _cleanup_uploaded_objects(promoted_objects, reason="failed moderation transaction")
         raise
     if old_staging_path:
         try:
