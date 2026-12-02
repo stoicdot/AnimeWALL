@@ -1,0 +1,13 @@
+# AnimeWall PostgreSQL Backup & Restore Verification Cron Template
+# Install under a dedicated non-root backup/ops user (with mode 0700 /var/backups/animewall
+# and 0600 /etc/animewall/backend.env containing DATABASE_URL, BACKUP_DIR, and
+# DATABASE_RESTORE_TEST_URL). Never place passwords inline in crontab.
+
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# Daily at 02:30 UTC: create verified custom-format backup + SHA-256 + retention cleanup
+30 2 * * * umask 077 && cd /opt/animewall/backend && set -a && . /etc/animewall/backend.env && set +a && /opt/animewall/backend/.venv/bin/python -m app.scripts.backup_database >> /var/log/animewall/backup.log 2>&1
+
+# Weekly on Sunday at 03:15 UTC: restore newest backup into isolated DATABASE_RESTORE_TEST_URL
+15 3 * * 0 umask 077 && cd /opt/animewall/backend && set -a && . /etc/animewall/backend.env && set +a && /opt/animewall/backend/.venv/bin/python -m app.scripts.verify_restore >> /var/log/animewall/restore-verify.log 2>&1

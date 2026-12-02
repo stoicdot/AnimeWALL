@@ -22,3 +22,12 @@ htmlcov/
 *.log
 .DS_Store
 Thumbs.db
+
+# Database backup outputs and PostgreSQL password files
+backups/
+*.dump
+*.dump.sha256
+*.sql
+*.bak
+.pgpass
+pgpass.conf
