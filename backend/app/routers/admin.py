@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.exceptions import APIError
+from app.core.monitoring import capture_operational_error
 from app.database import get_db
 from app.dependencies import get_current_admin
 from app.models.category import Category
@@ -196,6 +197,13 @@ async def _promote_staged_assets(wallpaper: Wallpaper) -> tuple[str | None, list
     except StorageError:
         raise APIError(503, "STORAGE_UNAVAILABLE", "Could not read the private staged image.") from None
     except ImageValidationError as exc:
+        capture_operational_error(
+            "image.processing_failed",
+            "Staged image promotion failed during variant generation.",
+            severity="error",
+            exc=exc,
+            context={"public_id": wallpaper.public_id},
+        )
         raise APIError(422, "INVALID_STAGED_IMAGE", str(exc)) from None
 
     base = f"wallpapers/{wallpaper.public_id}"
@@ -334,6 +342,13 @@ async def _ensure_public_previews_from_original(wallpaper: Wallpaper) -> list[tu
     except StorageError:
         raise APIError(503, "STORAGE_UNAVAILABLE", "Could not read private original image to regenerate public previews.") from None
     except ImageValidationError as exc:
+        capture_operational_error(
+            "image.processing_failed",
+            "Public preview regeneration failed.",
+            severity="error",
+            exc=exc,
+            context={"public_id": wallpaper.public_id},
+        )
         raise APIError(422, "INVALID_STAGED_IMAGE", str(exc)) from None
 
     preview_rev = f"r-{uuid4().hex[:8]}"

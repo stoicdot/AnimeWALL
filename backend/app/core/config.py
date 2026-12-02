@@ -123,6 +123,8 @@ class Settings(BaseSettings):
         ]
     )
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    log_format: Literal["auto", "json", "text"] = "auto"
+    monitoring_webhook_url: SecretStr | None = None
 
     # Production API docs exposure and HTTPS/HSTS safeguards
     expose_docs_in_non_prod: bool = True
@@ -168,6 +170,13 @@ class Settings(BaseSettings):
     def is_production_like(self) -> bool:
         """Return True for production and staging deployments."""
         return self.app_env in {"production", "staging"}
+
+    @property
+    def effective_log_format(self) -> Literal["json", "text"]:
+        """Use JSON logs in production/staging and human-readable text in dev/test by default."""
+        if self.log_format in {"json", "text"}:
+            return self.log_format
+        return "json" if self.is_production_like else "text"
 
     @property
     def expose_api_docs(self) -> bool:
@@ -227,6 +236,13 @@ class Settings(BaseSettings):
             parsed_redis = urlsplit(redis_raw)
             if parsed_redis.scheme not in {"redis", "rediss"} or not parsed_redis.hostname:
                 raise ValueError("RATE_LIMIT_REDIS_URL must be a valid redis:// or rediss:// URL.")
+
+        if self.monitoring_webhook_url is not None:
+            hook_raw = self.monitoring_webhook_url.get_secret_value().strip()
+            if hook_raw:
+                parsed_hook = urlsplit(hook_raw)
+                if parsed_hook.scheme not in {"http", "https"} or not parsed_hook.hostname:
+                    raise ValueError("MONITORING_WEBHOOK_URL must be a valid http:// or https:// URL.")
 
         if not self.is_production_like:
             return self

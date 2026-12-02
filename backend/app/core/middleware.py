@@ -1,11 +1,16 @@
 """Small ASGI middleware used across API requests."""
+import logging
+import time
 from urllib.parse import unquote
 from uuid import uuid4
 
 from starlette.datastructures import MutableHeaders
 
 from app.core.config import Settings, settings
+from app.core.logging import reset_current_request_id, sanitize_log_path, set_current_request_id
 from app.services.rate_limit import parse_trusted_proxy_networks
+
+_request_logger = logging.getLogger("app.http")
 
 _DOCS_PATHS = {"/docs", "/docs/oauth2-redirect", "/redoc"}
 _SENSITIVE_PATH_PREFIXES = (
@@ -111,7 +116,7 @@ class SecurityHeadersMiddleware:
 
 
 class RequestIDMiddleware:
-    """Attach a server-generated request ID to state and response headers."""
+    """Attach a server-generated request ID to state/context/headers and log HTTP telemetry."""
 
     def __init__(self, app):
         self.app = app
@@ -123,12 +128,36 @@ class RequestIDMiddleware:
 
         request_id = str(uuid4())
         scope.setdefault("state", {})["request_id"] = request_id
+        token = set_current_request_id(request_id)
+        start = time.perf_counter()
+        status_code = 500
+        method = str(scope.get("method") or "GET").upper()
+        safe_path = sanitize_log_path(scope.get("path"))
 
         async def send_with_request_id(message):
+            nonlocal status_code
             if message["type"] == "http.response.start":
-                headers = list(message.get("headers", []))
-                headers.append((b"x-request-id", request_id.encode("ascii")))
-                message["headers"] = headers
+                status_code = int(message.get("status", 200))
+                headers = MutableHeaders(scope=message)
+                headers["x-request-id"] = request_id
             await send(message)
 
-        await self.app(scope, receive, send_with_request_id)
+        try:
+            await self.app(scope, receive, send_with_request_id)
+        finally:
+            duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            logged_path = safe_path
+            level = logging.ERROR if status_code >= 500 else logging.INFO
+            _request_logger.log(
+                level,
+                "HTTP request processed",
+                extra={
+                    "event": "http.request",
+                    "request_id": request_id,
+                    "method": method,
+                    "path": logged_path,
+                    "status_code": status_code,
+                    "duration_ms": duration_ms,
+                },
+            )
+            reset_current_request_id(token)

@@ -2,20 +2,20 @@
 from __future__ import annotations
 
 import argparse
-import logging
 import sys
 
 from app.core.config import settings
+from app.core.logging import configure_logging
+from app.core.monitoring import capture_operational_error
 from app.services.db_backup import (
     BackupError,
     cleanup_expired_backups,
     create_verified_backup,
 )
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-
 
 def main(argv: list[str] | None = None) -> int:
+    configure_logging()
     parser = argparse.ArgumentParser(description="Create a verified PostgreSQL custom-format backup for AnimeWall.")
     parser.add_argument("--backup-dir", default=settings.backup_dir, help="Destination directory outside Git repository.")
     parser.add_argument("--skip-cleanup", action="store_true", help="Do not run retention cleanup after backup.")
@@ -44,6 +44,12 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 0
     except BackupError as exc:
+        capture_operational_error(
+            "backup.execution_failed",
+            "Scheduled PostgreSQL backup failed.",
+            severity="critical",
+            exc=exc,
+        )
         print(f"BACKUP_FAILED error={exc}", file=sys.stderr)
         return 1
 

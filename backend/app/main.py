@@ -1,6 +1,5 @@
 """AnimeWall FastAPI application entry point."""
 from contextlib import asynccontextmanager
-import logging
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -12,6 +11,7 @@ from app.core.exceptions import (
     APIError, api_error_handler, http_error_handler,
     unhandled_error_handler, validation_error_handler,
 )
+from app.core.logging import configure_logging
 from app.core.middleware import RequestIDMiddleware, SecurityHeadersMiddleware
 from app.database import dispose_database
 from app.routers.admin import router as admin_router
@@ -25,12 +25,10 @@ from app.routers.submissions import router as submissions_router
 from app.routers.wallpapers import router as wallpapers_router
 from app.services.rate_limit import dispose_rate_limiter
 
-logging.basicConfig(level=getattr(logging, settings.log_level), format="%(asctime)s %(levelname)s %(name)s %(message)s")
-
-
 def create_app(app_settings: Settings | None = None) -> FastAPI:
     """Build and configure the FastAPI application with environment security safeguards."""
     active_settings = app_settings or settings
+    configure_logging(active_settings)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
