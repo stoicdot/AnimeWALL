@@ -316,6 +316,35 @@ async def _remove_public_preview_assets(
     return removed_variants, failed_variants
 
 
+async def _remove_staged_submission_assets(
+    session: AsyncSession,
+    wallpaper: Wallpaper,
+) -> tuple[list[str], list[str]]:
+    """Remove private staged upload objects in supabase_submission_bucket for rejected submissions."""
+    removed_paths: list[str] = []
+    failed_paths: list[str] = []
+    staged_assets = [
+        asset for asset in list(wallpaper.assets)
+        if asset.bucket == settings.supabase_submission_bucket
+    ]
+    for asset in staged_assets:
+        try:
+            await delete_image(object_path=asset.object_path, bucket=asset.bucket)
+            await session.delete(asset)
+            if asset in wallpaper.assets:
+                wallpaper.assets.remove(asset)
+            removed_paths.append(asset.object_path)
+        except StorageError:
+            logging.getLogger(__name__).warning(
+                "Could not remove rejected staged submission object; public_id=%s variant=%s path=%s",
+                wallpaper.public_id,
+                asset.variant,
+                asset.object_path,
+            )
+            failed_paths.append(asset.object_path)
+    return removed_paths, failed_paths
+
+
 async def _ensure_public_previews_from_original(wallpaper: Wallpaper) -> list[tuple[str, str]]:
     """Regenerate versioned public preview/thumbnail assets from retained private originals if absent."""
     public_variants = {
@@ -475,6 +504,7 @@ async def moderate_submission(
         _require_display_rights(wallpaper)
         old_staging_path, promoted_objects = await _promote_staged_assets(wallpaper)
     try:
+        moderated_at = datetime.now(timezone.utc)
         if payload.action == "approve":
             _require_download_asset_when_permitted(wallpaper)
             wallpaper.rights_verified = True
@@ -483,16 +513,26 @@ async def moderate_submission(
         else:
             wallpaper.rights_verified = False
             wallpaper.is_active = False
+            wallpaper.is_featured = False
             wallpaper.submission_status = "rejected"
+            for record in wallpaper.rights_records:
+                if record.status == "pending":
+                    record.status = "rejected"
+                    record.reviewed_by = admin.id
+                    record.reviewed_at = moderated_at
+                    if payload.reviewer_note and not getattr(record, "review_notes", None):
+                        record.review_notes = payload.reviewer_note
         wallpaper.moderated_by = admin.id
-        wallpaper.moderated_at = datetime.now(timezone.utc)
+        wallpaper.moderated_at = moderated_at
         wallpaper.moderation_notes = payload.reviewer_note
         await session.commit()
     except Exception:
         await session.rollback()
         await _cleanup_uploaded_objects(promoted_objects, reason="failed moderation transaction")
         raise
-    if old_staging_path:
+
+    removed_staged: list[str] = []
+    if payload.action == "approve" and old_staging_path:
         try:
             await delete_image(object_path=old_staging_path, bucket=settings.supabase_submission_bucket)
         except StorageError:
@@ -500,7 +540,26 @@ async def moderate_submission(
                 "Could not remove old staging object after approval; public_id=%s",
                 public_id,
             )
-    return MessageResponse(data={"public_id": public_id, "submission_status": wallpaper.submission_status})
+    elif payload.action == "reject":
+        removed_staged, failed_staged = await _remove_staged_submission_assets(session, wallpaper)
+        if removed_staged or failed_staged:
+            wallpaper.storage_cleanup_pending = bool(failed_staged)
+            try:
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                logging.getLogger(__name__).warning(
+                    "Could not persist staged asset cleanup metadata after rejection; public_id=%s",
+                    public_id,
+                )
+    return MessageResponse(
+        data={
+            "public_id": public_id,
+            "submission_status": wallpaper.submission_status,
+            "staged_assets_removed": len(removed_staged),
+            "storage_cleanup_pending": bool(getattr(wallpaper, "storage_cleanup_pending", False)),
+        }
+    )
 
 
 @router.post("/wallpapers", response_model=MessageResponse, status_code=201, summary="Create a curated wallpaper record")
@@ -602,6 +661,10 @@ async def cleanup_deleted_wallpaper_storage(public_id: str, session: AsyncSessio
         wallpaper.storage_cleanup_pending = bool(failures)
     else:
         _, failures = await _remove_public_preview_assets(session, wallpaper)
+        if wallpaper.submission_status == "rejected":
+            _, staged_failures = await _remove_staged_submission_assets(session, wallpaper)
+            failures.extend(staged_failures)
+            wallpaper.storage_cleanup_pending = bool(failures)
     await session.commit()
     if failures:
         raise APIError(503, "STORAGE_CLEANUP_INCOMPLETE", "Some storage objects could not be deleted; cleanup remains pending.", {"failed_variants": failures})
