@@ -1,5 +1,4 @@
 """Consistent API error responses without leaking internal exception details."""
-import logging
 from http import HTTPStatus
 from typing import Any
 
@@ -8,7 +7,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-logger = logging.getLogger(__name__)
+from app.core.logging import get_current_request_id, sanitize_log_path, sanitize_request_id
+from app.core.monitoring import capture_operational_error
 
 
 class APIError(Exception):
@@ -30,6 +30,21 @@ class APIError(Exception):
         self.headers = headers
 
 
+def _resolve_request_id(request: Request) -> str | None:
+    return (
+        sanitize_request_id(getattr(request.state, "request_id", None))
+        or get_current_request_id()
+    )
+
+
+def _with_request_id_header(request: Request, headers: dict[str, str] | None = None) -> dict[str, str]:
+    merged = dict(headers) if headers else {}
+    request_id = _resolve_request_id(request)
+    if request_id and not any(k.lower() == "x-request-id" for k in merged):
+        merged["X-Request-ID"] = request_id
+    return merged
+
+
 def error_body(
     request: Request,
     code: str,
@@ -41,16 +56,30 @@ def error_body(
             "code": code,
             "message": message,
             "details": details,
-            "request_id": getattr(request.state, "request_id", None),
+            "request_id": _resolve_request_id(request),
         }
     }
 
 
 async def api_error_handler(request: Request, exc: APIError) -> JSONResponse:
+    if exc.status_code >= 500:
+        capture_operational_error(
+            "http.api_5xx",
+            f"API returned 5xx status ({exc.code}).",
+            severity="error",
+            exc=exc,
+            request_id=_resolve_request_id(request),
+            context={
+                "method": request.method,
+                "path": sanitize_log_path(request.url.path),
+                "status_code": exc.status_code,
+                "code": exc.code,
+            },
+        )
     return JSONResponse(
         status_code=exc.status_code,
         content=error_body(request, exc.code, exc.message, exc.details),
-        headers=exc.headers,
+        headers=_with_request_id_header(request, exc.headers),
     )
 
 
@@ -63,7 +92,7 @@ async def http_error_handler(request: Request, exc: StarletteHTTPException) -> J
     return JSONResponse(
         status_code=exc.status_code,
         content=error_body(request, code, message),
-        headers=exc.headers,
+        headers=_with_request_id_header(request, dict(exc.headers) if exc.headers else None),
     )
 
 
@@ -88,12 +117,24 @@ async def validation_error_handler(
             "One or more fields are invalid.",
             details,
         ),
+        headers=_with_request_id_header(request),
     )
 
 
 async def unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
-    request_id = getattr(request.state, "request_id", "unknown")
-    logger.exception("Unhandled request error; request_id=%s", request_id)
+    request_id = _resolve_request_id(request) or "unknown"
+    capture_operational_error(
+        "http.unhandled_5xx",
+        "Unhandled server exception during HTTP request.",
+        severity="critical",
+        exc=exc,
+        request_id=request_id,
+        context={
+            "method": request.method,
+            "path": sanitize_log_path(request.url.path),
+            "status_code": 500,
+        },
+    )
     return JSONResponse(
         status_code=500,
         content=error_body(
@@ -101,4 +142,5 @@ async def unhandled_error_handler(request: Request, exc: Exception) -> JSONRespo
             "INTERNAL_SERVER_ERROR",
             "An unexpected server error occurred.",
         ),
+        headers=_with_request_id_header(request),
     )

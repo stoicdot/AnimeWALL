@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import urljoin
 
 from app.core.config import settings
+from app.core.monitoring import capture_operational_error
 
 ALLOWED_CONTENT_TYPES = {"image/jpeg", "image/png", "image/webp"}
 
@@ -30,7 +31,14 @@ def get_storage_client() -> Any:
         )
     except StorageError:
         raise
-    except Exception:
+    except Exception as exc:
+        capture_operational_error(
+            "storage.supabase_failed",
+            "Could not initialize Supabase Storage client.",
+            severity="error",
+            exc=exc,
+            context={"operation": "init_client"},
+        )
         raise StorageError("Could not initialize Supabase Storage client.") from None
 
 
@@ -97,7 +105,14 @@ async def create_signed_image_url(*, bucket: str, object_path: str, expires_in: 
         return await asyncio.to_thread(_sign)
     except StorageError:
         raise
-    except Exception:
+    except Exception as exc:
+        capture_operational_error(
+            "storage.supabase_failed",
+            "Could not create signed image URL.",
+            severity="error",
+            exc=exc,
+            context={"operation": "create_signed_url", "bucket": bucket},
+        )
         raise StorageError("Could not create a signed image URL.") from None
 
 
@@ -115,7 +130,14 @@ async def download_image_bytes(*, bucket: str, object_path: str) -> bytes:
         return await asyncio.to_thread(_download)
     except StorageError:
         raise
-    except Exception:
+    except Exception as exc:
+        capture_operational_error(
+            "storage.supabase_failed",
+            "Image download from Supabase Storage failed.",
+            severity="error",
+            exc=exc,
+            context={"operation": "download", "bucket": bucket},
+        )
         raise StorageError("Image download from storage failed.") from None
 
 
@@ -151,7 +173,14 @@ async def upload_image(
         return object_path
     except StorageError:
         raise
-    except Exception:
+    except Exception as exc:
+        capture_operational_error(
+            "storage.supabase_failed",
+            "Image upload to Supabase Storage failed.",
+            severity="error",
+            exc=exc,
+            context={"operation": "upload", "bucket": bucket or settings.supabase_storage_bucket},
+        )
         raise StorageError("Image upload failed.") from None
 
 
@@ -167,5 +196,12 @@ async def delete_image(*, object_path: str, bucket: str | None = None) -> None:
         await asyncio.to_thread(_delete)
     except StorageError:
         raise
-    except Exception:
+    except Exception as exc:
+        capture_operational_error(
+            "storage.supabase_failed",
+            "Image deletion from Supabase Storage failed.",
+            severity="error",
+            exc=exc,
+            context={"operation": "delete", "bucket": bucket or settings.supabase_storage_bucket},
+        )
         raise StorageError("Image deletion failed.") from None

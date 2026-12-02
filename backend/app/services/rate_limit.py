@@ -19,6 +19,7 @@ from redis.exceptions import RedisError
 
 from app.core.config import Settings, settings
 from app.core.exceptions import APIError
+from app.core.monitoring import capture_operational_error
 
 logger = logging.getLogger(__name__)
 
@@ -193,6 +194,10 @@ class RedisRateLimitBackend:
             key_kind=key_kind,
         )
 
+    async def ping(self) -> bool:
+        """Verify Redis reachability for readiness checks."""
+        return bool(await self._client.ping())
+
     async def dispose(self) -> None:
         """Close owned Redis connections during shutdown."""
         if self._owns_client:
@@ -336,9 +341,10 @@ class RateLimiter:
 
         if mode == "memory":
             if fail_closed:
-                logger.error(
-                    "In-memory rate limiting cannot guarantee multi-worker protection in %s.",
-                    self._settings.app_env,
+                capture_operational_error(
+                    "rate_limit.redis_failed",
+                    f"In-memory rate limiting is forbidden in {self._settings.app_env}.",
+                    severity="error",
                 )
                 raise APIError(
                     503,
@@ -356,7 +362,11 @@ class RateLimiter:
         redis_backend = self._get_redis_backend()
         if redis_backend is None:
             if mode == "redis" or (self._settings.app_env in {"production", "staging"} and fail_closed):
-                logger.error("RATE_LIMIT_REDIS_URL is required when Redis rate limiting is enabled.")
+                capture_operational_error(
+                    "rate_limit.redis_failed",
+                    "RATE_LIMIT_REDIS_URL is required when Redis rate limiting is enabled.",
+                    severity="error",
+                )
                 raise APIError(
                     503,
                     "RATE_LIMIT_STORAGE_UNAVAILABLE",
@@ -379,7 +389,13 @@ class RateLimiter:
                 key_kind=rule.key_kind,
             )
         except (RedisError, OSError, TimeoutError, RuntimeError) as exc:
-            logger.error("Rate-limit Redis backend failure (%s).", type(exc).__name__)
+            capture_operational_error(
+                "rate_limit.redis_failed",
+                "Rate-limit Redis backend failure.",
+                severity="error" if fail_closed else "warning",
+                exc=exc,
+                context={"fail_closed": fail_closed, "scope": rule.scope},
+            )
             if fail_closed:
                 raise APIError(
                     503,
@@ -421,6 +437,35 @@ class RateLimiter:
     def reset_memory(self) -> None:
         """Clear process-local counters (primarily for test isolation)."""
         self._memory_backend.reset()
+
+    async def check_readiness(self, *, request_id: str | None = None) -> str:
+        """Return active rate-limit backend readiness state without leaking URLs."""
+        if not self._settings.rate_limit_enabled:
+            return "disabled"
+        mode = self._settings.rate_limit_backend
+        if mode == "memory" or (mode == "auto" and self._settings.rate_limit_redis_url is None and self._redis_backend is None):
+            return "memory"
+        redis_backend = self._get_redis_backend()
+        if redis_backend is None:
+            capture_operational_error(
+                "rate_limit.redis_failed",
+                "Redis rate limiter is enabled without a Redis URL.",
+                severity="error",
+                request_id=request_id,
+            )
+            return "unavailable"
+        try:
+            ok = await redis_backend.ping()
+            return "connected" if ok else "unavailable"
+        except (RedisError, OSError, TimeoutError, RuntimeError) as exc:
+            capture_operational_error(
+                "rate_limit.redis_failed",
+                "Redis readiness ping failed.",
+                severity="error",
+                exc=exc,
+                request_id=request_id,
+            )
+            return "unavailable"
 
     async def dispose(self) -> None:
         """Close owned backend resources."""

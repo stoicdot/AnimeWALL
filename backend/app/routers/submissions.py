@@ -12,6 +12,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
 from app.core.exceptions import APIError
+from app.core.monitoring import capture_operational_error
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.category import Category
@@ -75,6 +76,13 @@ async def create_submission(request: Request, session: AsyncSession = Depends(ge
         validate_image(file_bytes, content_type)
         original_bytes, width, height, original_type = make_sanitized_original(file_bytes)
     except ImageValidationError as exc:
+        capture_operational_error(
+            "image.processing_failed",
+            "Submission image validation or re-encoding failed.",
+            severity="warning",
+            exc=exc,
+            context={"content_type": content_type, "byte_length": len(file_bytes)},
+        )
         raise APIError(422, "INVALID_IMAGE", str(exc)) from None
 
     category_slug = str(form.get("category_slug", "")).strip().lower()
