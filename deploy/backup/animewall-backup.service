@@ -1,0 +1,20 @@
+[Unit]
+Description=AnimeWall Daily Verified PostgreSQL Backup & Retention Cleanup
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=YOUR_SERVICE_USER
+Group=YOUR_SERVICE_GROUP
+WorkingDirectory=/opt/animewall/backend
+EnvironmentFile=/etc/animewall/backend.env
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/backups/animewall
+ExecStart=/opt/animewall/backend/.venv/bin/python -m app.scripts.backup_database
+
+[Install]
+WantedBy=multi-user.target

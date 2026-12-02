@@ -28,6 +28,19 @@ _INSECURE_SUPABASE_PLACEHOLDERS = (
 _DISALLOWED_PROD_CORS_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
 
 
+def _normalize_postgres_asyncpg_url(value: str, *, field_name: str) -> str:
+    """Normalize a PostgreSQL URL to postgresql+asyncpg:// without leaking secrets."""
+    normalized = value.strip()
+    if normalized.startswith("postgres://"):
+        normalized = "postgresql+asyncpg://" + normalized.removeprefix("postgres://")
+    elif normalized.startswith("postgresql://"):
+        normalized = "postgresql+asyncpg://" + normalized.removeprefix("postgresql://")
+
+    if not normalized.startswith("postgresql+asyncpg://"):
+        raise ValueError(f"{field_name} must use PostgreSQL with the asyncpg driver.")
+    return normalized
+
+
 def _parse_string_list(value: Any, *, field_name: str) -> list[str]:
     """Parse JSON array strings, comma-separated strings, or iterables into stripped strings."""
     if value is None or value == "":
@@ -87,6 +100,13 @@ class Settings(BaseSettings):
     db_pool_timeout_seconds: int = Field(default=30, ge=1, le=300)
     db_connect_timeout_seconds: int = Field(default=5, ge=1, le=60)
     sqlalchemy_echo: bool = False
+
+    # Automated PostgreSQL backup and isolated restore verification
+    backup_dir: str | None = None
+    backup_retention_days: int = Field(default=14, ge=1, le=3650)
+    backup_retention_min_count: int = Field(default=7, ge=1, le=365)
+    database_restore_test_url: SecretStr | None = None
+    backup_pg_bin_dir: str | None = None
 
     cors_origins: list[str] | str = Field(
         default_factory=lambda: [
@@ -240,15 +260,19 @@ class Settings(BaseSettings):
     @classmethod
     def validate_database_url(cls, value: str) -> str:
         """Require PostgreSQL and normalize standard URLs to asyncpg URLs."""
-        normalized = value.strip()
-        if normalized.startswith("postgres://"):
-            normalized = "postgresql+asyncpg://" + normalized.removeprefix("postgres://")
-        elif normalized.startswith("postgresql://"):
-            normalized = "postgresql+asyncpg://" + normalized.removeprefix("postgresql://")
+        return _normalize_postgres_asyncpg_url(value, field_name="DATABASE_URL")
 
-        if not normalized.startswith("postgresql+asyncpg://"):
-            raise ValueError("DATABASE_URL must use PostgreSQL with the asyncpg driver.")
-        return normalized
+    @field_validator("database_restore_test_url")
+    @classmethod
+    def validate_database_restore_test_url(cls, value: SecretStr | None) -> SecretStr | None:
+        """Validate restore verification target PostgreSQL URL without exposing secrets."""
+        if value is None:
+            return None
+        raw = value.get_secret_value().strip()
+        if not raw:
+            return None
+        normalized = _normalize_postgres_asyncpg_url(raw, field_name="DATABASE_RESTORE_TEST_URL")
+        return SecretStr(normalized)
 
     @field_validator("api_prefix")
     @classmethod

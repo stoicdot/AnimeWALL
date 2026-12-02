@@ -36,5 +36,12 @@ Thumbs.db
 # Local editor settings
 .vscode/
 
-# Project archives
+# Project archives and database backup files
 *.zip
+backups/
+*.dump
+*.dump.sha256
+*.sql
+*.bak
+.pgpass
+pgpass.conf
