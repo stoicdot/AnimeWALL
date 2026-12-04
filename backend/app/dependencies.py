@@ -37,14 +37,18 @@ async def _authenticate_request(
     )
 
     cookie_token = (request.cookies.get(settings.auth_access_cookie_name) or "").strip()
-    if cookie_token:
+    raw_auth_header = request.headers.get("authorization")
+    if credentials is not None:
+        if credentials.scheme.lower() != "bearer" or not credentials.credentials.strip():
+            raise unauthorized
+        raw_token = credentials.credentials.strip()
+        auth_via = "bearer"
+    elif raw_auth_header is not None:
+        # Explicit Authorization header must not silently fall back to ambient cookies.
+        raise unauthorized
+    elif cookie_token:
         raw_token = cookie_token
         auth_via = "cookie"
-    elif credentials is not None:
-        if credentials.scheme.lower() != "bearer":
-            raise unauthorized
-        raw_token = credentials.credentials
-        auth_via = "bearer"
     else:
         if required:
             raise unauthorized

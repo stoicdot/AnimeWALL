@@ -106,11 +106,18 @@
 
     // Auth Modal
     authModal: document.getElementById('auth-modal'),
+    authModalTitle: document.getElementById('auth-modal-title'),
     authModalCloseBtn: document.getElementById('auth-modal-close-btn'),
+    authTabs: document.getElementById('auth-tabs'),
     authTabLogin: document.getElementById('auth-tab-login'),
     authTabRegister: document.getElementById('auth-tab-register'),
     authLoginForm: document.getElementById('auth-login-form'),
     authRegisterForm: document.getElementById('auth-register-form'),
+    authMfaVerifyForm: document.getElementById('auth-mfa-verify-form'),
+    authMfaEnrollForm: document.getElementById('auth-mfa-enroll-form'),
+    authMfaRecoveryView: document.getElementById('auth-mfa-recovery-view'),
+    authMfaStepupForm: document.getElementById('auth-mfa-stepup-form'),
+    authMfaSecurityPanel: document.getElementById('auth-mfa-security-panel'),
     loginEmail: document.getElementById('login-email'),
     loginPassword: document.getElementById('login-password'),
     loginEmailError: document.getElementById('login-email-error'),
@@ -128,12 +135,61 @@
     authSwitchToRegister: document.getElementById('auth-switch-to-register'),
     authSwitchToLogin: document.getElementById('auth-switch-to-login'),
 
+    // MFA Elements
+    mfaVerifyRolePill: document.getElementById('mfa-verify-role-pill'),
+    mfaVerifyDescription: document.getElementById('mfa-verify-description'),
+    mfaVerifyOtpGroup: document.getElementById('mfa-verify-otp-group'),
+    mfaVerifyOtpInput: document.getElementById('mfa-verify-otp-input'),
+    mfaVerifyCodeError: document.getElementById('mfa-verify-code-error'),
+    mfaVerifyRecoveryGroup: document.getElementById('mfa-verify-recovery-group'),
+    mfaVerifyRecoveryInput: document.getElementById('mfa-verify-recovery-input'),
+    mfaVerifyRecoveryError: document.getElementById('mfa-verify-recovery-error'),
+    mfaVerifyErrorBanner: document.getElementById('mfa-verify-error-banner'),
+    mfaVerifySubmitBtn: document.getElementById('mfa-verify-submit-btn'),
+    mfaToggleRecoveryBtn: document.getElementById('mfa-toggle-recovery-btn'),
+    mfaVerifyBackBtn: document.getElementById('mfa-verify-back-btn'),
+
+    mfaEnrollRolePill: document.getElementById('mfa-enroll-role-pill'),
+    mfaQrContainer: document.getElementById('mfa-qr-container'),
+    mfaManualSecret: document.getElementById('mfa-manual-secret'),
+    mfaCopySecretBtn: document.getElementById('mfa-copy-secret-btn'),
+    mfaCopyUriBtn: document.getElementById('mfa-copy-uri-btn'),
+    mfaEnrollOtpInput: document.getElementById('mfa-enroll-otp-input'),
+    mfaEnrollOtpError: document.getElementById('mfa-enroll-otp-error'),
+    mfaEnrollErrorBanner: document.getElementById('mfa-enroll-error-banner'),
+    mfaEnrollSubmitBtn: document.getElementById('mfa-enroll-submit-btn'),
+    mfaEnrollBackBtn: document.getElementById('mfa-enroll-back-btn'),
+
+    mfaRecoveryCodesGrid: document.getElementById('mfa-recovery-codes-grid'),
+    mfaCopyRecoveryBtn: document.getElementById('mfa-copy-recovery-btn'),
+    mfaDownloadRecoveryBtn: document.getElementById('mfa-download-recovery-btn'),
+    mfaRecoveryAckCheckbox: document.getElementById('mfa-recovery-ack-checkbox'),
+    mfaRecoveryDoneBtn: document.getElementById('mfa-recovery-done-btn'),
+
+    mfaStepupDescription: document.getElementById('mfa-stepup-description'),
+    mfaStepupOtpGroup: document.getElementById('mfa-stepup-otp-group'),
+    mfaStepupOtpInput: document.getElementById('mfa-stepup-otp-input'),
+    mfaStepupOtpError: document.getElementById('mfa-stepup-otp-error'),
+    mfaStepupRecoveryGroup: document.getElementById('mfa-stepup-recovery-group'),
+    mfaStepupRecoveryInput: document.getElementById('mfa-stepup-recovery-input'),
+    mfaStepupRecoveryError: document.getElementById('mfa-stepup-recovery-error'),
+    mfaStepupErrorBanner: document.getElementById('mfa-stepup-error-banner'),
+    mfaStepupSubmitBtn: document.getElementById('mfa-stepup-submit-btn'),
+    mfaStepupToggleBtn: document.getElementById('mfa-stepup-toggle-btn'),
+    mfaStepupCancelBtn: document.getElementById('mfa-stepup-cancel-btn'),
+
+    mfaSecurityBadge: document.getElementById('mfa-security-badge'),
+    mfaSecurityErrorBanner: document.getElementById('mfa-security-error-banner'),
+    mfaRegenerateCodesBtn: document.getElementById('mfa-regenerate-codes-btn'),
+    mfaSecurityCloseBtn: document.getElementById('mfa-security-close-btn'),
+
     // User Dropdown
     userDropdown: document.getElementById('user-dropdown'),
     userDropdownAvatar: document.getElementById('user-dropdown-avatar'),
     userDropdownName: document.getElementById('user-dropdown-name'),
     userDropdownEmail: document.getElementById('user-dropdown-email'),
     userDropdownFavorites: document.getElementById('user-dropdown-favorites'),
+    userDropdownSecurity: document.getElementById('user-dropdown-security'),
     userDropdownLogout: document.getElementById('user-dropdown-logout'),
 
     // Views
@@ -4172,25 +4228,127 @@
   }
 
   // ========================================================================
-  // Authentication Modal & User Dropdown Controller
+  // Authentication Modal, MFA Flow & User Dropdown Controller
   // ========================================================================
 
-  function openAuthModal(tab) {
-    const targetTab = tab || 'login';
-    switchAuthTab(targetTab);
-    clearAuthErrors();
+  // Strictly ephemeral in-memory MFA state (never written to localStorage/sessionStorage or logged)
+  const _mfaState = {
+    mode: 'login',
+    challengeToken: null,
+    pendingUser: null,
+    enrollSecret: null,
+    enrollUri: null,
+    recoveryCodes: [],
+    verifyUseRecovery: false,
+    stepUpUseRecovery: false,
+    stepUpResolve: null,
+    stepUpReject: null,
+  };
+
+  function _wipeMfaEphemeralState(cancelStepUp) {
+    _mfaState.challengeToken = null;
+    _mfaState.pendingUser = null;
+    _mfaState.enrollSecret = null;
+    _mfaState.enrollUri = null;
+    for (let i = 0; i < _mfaState.recoveryCodes.length; i += 1) {
+      _mfaState.recoveryCodes[i] = '';
+    }
+    _mfaState.recoveryCodes = [];
+    _mfaState.verifyUseRecovery = false;
+    _mfaState.stepUpUseRecovery = false;
+
+    if (DOM.mfaQrContainer) DOM.mfaQrContainer.textContent = '';
+    if (DOM.mfaManualSecret) DOM.mfaManualSecret.textContent = '';
+    if (DOM.mfaRecoveryCodesGrid) DOM.mfaRecoveryCodesGrid.textContent = '';
+    if (DOM.mfaRecoveryAckCheckbox) DOM.mfaRecoveryAckCheckbox.checked = false;
+    if (DOM.mfaRecoveryDoneBtn) DOM.mfaRecoveryDoneBtn.disabled = true;
+
+    [
+      DOM.mfaVerifyOtpInput,
+      DOM.mfaVerifyRecoveryInput,
+      DOM.mfaEnrollOtpInput,
+      DOM.mfaStepupOtpInput,
+      DOM.mfaStepupRecoveryInput,
+    ].forEach(function (inputEl) {
+      if (inputEl) inputEl.value = '';
+    });
+
+    if (DOM.mfaVerifySubmitBtn) DOM.mfaVerifySubmitBtn.disabled = false;
+    if (DOM.mfaEnrollSubmitBtn) DOM.mfaEnrollSubmitBtn.disabled = false;
+    if (DOM.mfaStepupSubmitBtn) DOM.mfaStepupSubmitBtn.disabled = false;
+
+    if (cancelStepUp && typeof _mfaState.stepUpReject === 'function') {
+      const rejectFn = _mfaState.stepUpReject;
+      _mfaState.stepUpResolve = null;
+      _mfaState.stepUpReject = null;
+      rejectFn(new AnimeWallAPI.ApiError(403, 'STEP_UP_CANCELLED', 'Step-up MFA verification was cancelled.', null, null));
+    }
+  }
+
+  function _setAuthModalView(mode, titleText) {
+    _mfaState.mode = mode;
+    const panels = [
+      DOM.authLoginForm,
+      DOM.authRegisterForm,
+      DOM.authMfaVerifyForm,
+      DOM.authMfaEnrollForm,
+      DOM.authMfaRecoveryView,
+      DOM.authMfaStepupForm,
+      DOM.authMfaSecurityPanel,
+    ];
+    panels.forEach(function (panel) {
+      if (panel) panel.style.display = 'none';
+    });
+
+    const showTabs = mode === 'login' || mode === 'register';
+    if (DOM.authTabs) {
+      DOM.authTabs.style.display = showTabs ? '' : 'none';
+    }
+    if (DOM.authModalTitle) {
+      DOM.authModalTitle.textContent = titleText || 'Welcome to AnimeWall';
+    }
+
+    if (mode === 'login') {
+      if (DOM.authTabLogin) DOM.authTabLogin.classList.add('active');
+      if (DOM.authTabRegister) DOM.authTabRegister.classList.remove('active');
+      if (DOM.authLoginForm) DOM.authLoginForm.style.display = '';
+    } else if (mode === 'register') {
+      if (DOM.authTabLogin) DOM.authTabLogin.classList.remove('active');
+      if (DOM.authTabRegister) DOM.authTabRegister.classList.add('active');
+      if (DOM.authRegisterForm) DOM.authRegisterForm.style.display = '';
+    } else if (mode === 'mfa-verify') {
+      if (DOM.authMfaVerifyForm) DOM.authMfaVerifyForm.style.display = '';
+    } else if (mode === 'mfa-enroll') {
+      if (DOM.authMfaEnrollForm) DOM.authMfaEnrollForm.style.display = '';
+    } else if (mode === 'mfa-recovery') {
+      if (DOM.authMfaRecoveryView) DOM.authMfaRecoveryView.style.display = '';
+    } else if (mode === 'mfa-stepup') {
+      if (DOM.authMfaStepupForm) DOM.authMfaStepupForm.style.display = '';
+    } else if (mode === 'mfa-security') {
+      if (DOM.authMfaSecurityPanel) DOM.authMfaSecurityPanel.style.display = '';
+    }
+  }
+
+  function _openAuthModalBackdrop() {
     DOM.authModal.classList.add('open');
     DOM.authModal.setAttribute('aria-hidden', 'false');
     document.body.style.overflow = 'hidden';
-    // Focus the first input
-    if (targetTab === 'login') {
+  }
+
+  function openAuthModal(tab) {
+    const targetTab = tab || 'login';
+    _wipeMfaEphemeralState(true);
+    switchAuthTab(targetTab);
+    _openAuthModalBackdrop();
+    if (targetTab === 'login' && DOM.loginEmail) {
       DOM.loginEmail.focus();
-    } else {
+    } else if (DOM.registerUsername) {
       DOM.registerUsername.focus();
     }
   }
 
   function closeAuthModal() {
+    _wipeMfaEphemeralState(true);
     DOM.authModal.classList.remove('open');
     DOM.authModal.setAttribute('aria-hidden', 'true');
     if (!DOM.modal.classList.contains('open')) {
@@ -4201,55 +4359,64 @@
 
   function switchAuthTab(tab) {
     if (tab === 'login') {
-      DOM.authTabLogin.classList.add('active');
-      DOM.authTabRegister.classList.remove('active');
-      DOM.authLoginForm.style.display = '';
-      DOM.authRegisterForm.style.display = 'none';
+      _setAuthModalView('login', 'Welcome to AnimeWall');
     } else {
-      DOM.authTabLogin.classList.remove('active');
-      DOM.authTabRegister.classList.add('active');
-      DOM.authLoginForm.style.display = 'none';
-      DOM.authRegisterForm.style.display = '';
+      _setAuthModalView('register', 'Welcome to AnimeWall');
     }
     clearAuthErrors();
   }
 
   function clearAuthErrors() {
-    // Clear all error fields using textContent (safe against XSS)
     var errorEls = [
       DOM.loginEmailError, DOM.loginPasswordError,
       DOM.registerUsernameError, DOM.registerEmailError, DOM.registerPasswordError,
+      DOM.mfaVerifyCodeError, DOM.mfaVerifyRecoveryError,
+      DOM.mfaEnrollOtpError, DOM.mfaStepupOtpError, DOM.mfaStepupRecoveryError,
     ];
     errorEls.forEach(function (el) {
       if (el) el.textContent = '';
     });
-    // Clear error banners
-    if (DOM.loginErrorBanner) {
-      DOM.loginErrorBanner.textContent = '';
-      DOM.loginErrorBanner.style.display = 'none';
-    }
-    if (DOM.registerErrorBanner) {
-      DOM.registerErrorBanner.textContent = '';
-      DOM.registerErrorBanner.style.display = 'none';
-    }
-    // Remove error class from inputs
+    var banners = [
+      DOM.loginErrorBanner, DOM.registerErrorBanner,
+      DOM.mfaVerifyErrorBanner, DOM.mfaEnrollErrorBanner,
+      DOM.mfaStepupErrorBanner, DOM.mfaSecurityErrorBanner,
+    ];
+    banners.forEach(function (banner) {
+      if (banner) {
+        banner.textContent = '';
+        banner.style.display = 'none';
+      }
+    });
     var inputs = [
       DOM.loginEmail, DOM.loginPassword,
       DOM.registerUsername, DOM.registerEmail, DOM.registerPassword,
+      DOM.mfaVerifyOtpInput, DOM.mfaVerifyRecoveryInput,
+      DOM.mfaEnrollOtpInput, DOM.mfaStepupOtpInput, DOM.mfaStepupRecoveryInput,
     ];
     inputs.forEach(function (el) {
       if (el) el.classList.remove('error');
     });
   }
 
-  function setAuthSubmitting(formType, loading) {
-    var btn = formType === 'login' ? DOM.loginSubmitBtn : DOM.registerSubmitBtn;
+  function setButtonSubmitting(btn, loading) {
     if (!btn) return;
     btn.disabled = loading;
     var textEl = btn.querySelector('.auth-submit-text');
     var spinnerEl = btn.querySelector('.auth-submit-spinner');
     if (textEl) textEl.style.opacity = loading ? '0' : '1';
     if (spinnerEl) spinnerEl.style.display = loading ? 'flex' : 'none';
+  }
+
+  function setAuthSubmitting(formType, loading) {
+    var btnMap = {
+      login: DOM.loginSubmitBtn,
+      register: DOM.registerSubmitBtn,
+      'mfa-verify': DOM.mfaVerifySubmitBtn,
+      'mfa-enroll': DOM.mfaEnrollSubmitBtn,
+      'mfa-stepup': DOM.mfaStepupSubmitBtn,
+      'mfa-security': DOM.mfaRegenerateCodesBtn,
+    };
+    setButtonSubmitting(btnMap[formType] || DOM.loginSubmitBtn, loading);
   }
 
   function showAuthFieldError(fieldEl, errorEl, message) {
@@ -4261,6 +4428,212 @@
     if (!bannerEl) return;
     bannerEl.textContent = message;
     bannerEl.style.display = 'block';
+  }
+
+  function _formatRoleLabel(role) {
+    if (role === 'owner') return 'Owner';
+    if (role === 'admin') return 'Administrator';
+    if (role === 'sub_admin') return 'Sub-Admin';
+    if (role === 'support') return 'Support';
+    return 'Staff';
+  }
+
+  function _syncVerifyModeUi() {
+    const useRecovery = _mfaState.verifyUseRecovery;
+    if (DOM.mfaVerifyOtpGroup) DOM.mfaVerifyOtpGroup.style.display = useRecovery ? 'none' : '';
+    if (DOM.mfaVerifyRecoveryGroup) DOM.mfaVerifyRecoveryGroup.style.display = useRecovery ? '' : 'none';
+    if (DOM.mfaToggleRecoveryBtn) {
+      DOM.mfaToggleRecoveryBtn.textContent = useRecovery
+        ? 'Use 6-digit authenticator code instead'
+        : 'Use a recovery code instead';
+    }
+    if (DOM.mfaVerifyDescription) {
+      DOM.mfaVerifyDescription.textContent = useRecovery
+        ? 'Enter one of your single-use recovery codes (for example, ABCD-EFGH-IJKL).'
+        : 'Enter the 6-digit code from your authenticator app to complete sign-in.';
+    }
+    if (useRecovery && DOM.mfaVerifyRecoveryInput) {
+      DOM.mfaVerifyRecoveryInput.focus();
+    } else if (!useRecovery && DOM.mfaVerifyOtpInput) {
+      DOM.mfaVerifyOtpInput.focus();
+    }
+  }
+
+  function _syncStepUpModeUi() {
+    const useRecovery = _mfaState.stepUpUseRecovery;
+    if (DOM.mfaStepupOtpGroup) DOM.mfaStepupOtpGroup.style.display = useRecovery ? 'none' : '';
+    if (DOM.mfaStepupRecoveryGroup) DOM.mfaStepupRecoveryGroup.style.display = useRecovery ? '' : 'none';
+    if (DOM.mfaStepupToggleBtn) {
+      DOM.mfaStepupToggleBtn.textContent = useRecovery
+        ? 'Use 6-digit authenticator code instead'
+        : 'Use a recovery code instead';
+    }
+    if (useRecovery && DOM.mfaStepupRecoveryInput) {
+      DOM.mfaStepupRecoveryInput.focus();
+    } else if (!useRecovery && DOM.mfaStepupOtpInput) {
+      DOM.mfaStepupOtpInput.focus();
+    }
+  }
+
+  function _openMfaVerifyScreen(loginResult) {
+    _wipeMfaEphemeralState(false);
+    _mfaState.challengeToken = loginResult.challengeToken;
+    _mfaState.pendingUser = loginResult.user || null;
+    clearAuthErrors();
+    _setAuthModalView('mfa-verify', 'Two-Factor Verification');
+    if (DOM.mfaVerifyRolePill) {
+      const roleLabel = _formatRoleLabel(loginResult.user && loginResult.user.role);
+      DOM.mfaVerifyRolePill.textContent = roleLabel + ' 2FA Required';
+    }
+    _openAuthModalBackdrop();
+    _syncVerifyModeUi();
+  }
+
+  async function _openMfaEnrollScreen(loginResult) {
+    _wipeMfaEphemeralState(false);
+    _mfaState.challengeToken = loginResult.challengeToken;
+    _mfaState.pendingUser = loginResult.user || null;
+    clearAuthErrors();
+    _setAuthModalView('mfa-enroll', 'Set Up Staff MFA');
+    if (DOM.mfaEnrollRolePill) {
+      const roleLabel = _formatRoleLabel(loginResult.user && loginResult.user.role);
+      DOM.mfaEnrollRolePill.textContent = 'Mandatory ' + roleLabel + ' Setup';
+    }
+    if (DOM.mfaQrContainer) {
+      DOM.mfaQrContainer.textContent = 'Preparing encrypted TOTP secret...';
+    }
+    if (DOM.mfaEnrollSubmitBtn) {
+      DOM.mfaEnrollSubmitBtn.disabled = true;
+    }
+    _openAuthModalBackdrop();
+
+    try {
+      const setup = await AnimeWallAuth.beginMfaEnrollment({
+        challengeToken: _mfaState.challengeToken,
+      });
+      _mfaState.enrollSecret = setup.secret || '';
+      _mfaState.enrollUri = setup.otpauth_uri || '';
+
+      if (DOM.mfaManualSecret) {
+        DOM.mfaManualSecret.textContent = _mfaState.enrollSecret;
+      }
+      if (DOM.mfaQrContainer) {
+        DOM.mfaQrContainer.textContent = '';
+        if (typeof AnimeWallQR !== 'undefined' && _mfaState.enrollUri) {
+          DOM.mfaQrContainer.appendChild(AnimeWallQR.renderSvg(_mfaState.enrollUri, { size: 172, quietZone: 4 }));
+        } else {
+          DOM.mfaQrContainer.textContent = 'Use the manual setup key below in your authenticator app.';
+        }
+      }
+      if (DOM.mfaEnrollSubmitBtn) {
+        DOM.mfaEnrollSubmitBtn.disabled = false;
+      }
+      if (DOM.mfaEnrollOtpInput) {
+        DOM.mfaEnrollOtpInput.focus();
+      }
+    } catch (err) {
+      if (DOM.mfaQrContainer) {
+        DOM.mfaQrContainer.textContent = 'Could not load MFA setup.';
+      }
+      _handleMfaError(err, DOM.mfaEnrollErrorBanner, null, null, DOM.mfaEnrollSubmitBtn, true);
+    }
+  }
+
+  function _openRecoveryCodesScreen(codes, user) {
+    const safeCodes = Array.isArray(codes) ? codes.slice() : [];
+    _wipeMfaEphemeralState(false);
+    _mfaState.pendingUser = user || AnimeWallAuth.getUser() || null;
+    _mfaState.recoveryCodes = safeCodes;
+    clearAuthErrors();
+    _setAuthModalView('mfa-recovery', 'Save Recovery Codes');
+
+    if (DOM.mfaRecoveryCodesGrid) {
+      DOM.mfaRecoveryCodesGrid.textContent = '';
+      safeCodes.forEach(function (code) {
+        const cell = document.createElement('div');
+        cell.className = 'mfa-recovery-code';
+        cell.textContent = code;
+        DOM.mfaRecoveryCodesGrid.appendChild(cell);
+      });
+    }
+    if (DOM.mfaRecoveryAckCheckbox) DOM.mfaRecoveryAckCheckbox.checked = false;
+    if (DOM.mfaRecoveryDoneBtn) DOM.mfaRecoveryDoneBtn.disabled = true;
+    _openAuthModalBackdrop();
+  }
+
+  function requestStepUpMfa(description) {
+    return new Promise(function (resolve, reject) {
+      if (_mfaState.stepUpReject) {
+        _mfaState.stepUpReject(new AnimeWallAPI.ApiError(403, 'STEP_UP_SUPERSEDED', 'Previous step-up prompt was superseded.', null, null));
+      }
+      _wipeMfaEphemeralState(false);
+      _mfaState.stepUpResolve = resolve;
+      _mfaState.stepUpReject = reject;
+      clearAuthErrors();
+      _setAuthModalView('mfa-stepup', 'Confirm Your Identity');
+      if (DOM.mfaStepupDescription) {
+        DOM.mfaStepupDescription.textContent = description ||
+          'Confirm a fresh authenticator or recovery code to authorize this sensitive security action.';
+      }
+      _openAuthModalBackdrop();
+      _syncStepUpModeUi();
+    });
+  }
+
+  async function withStepUpMfa(actionFn, options) {
+    try {
+      return await actionFn();
+    } catch (err) {
+      if (err && err.code === 'STEP_UP_MFA_REQUIRED') {
+        await requestStepUpMfa(options && options.description);
+        return await actionFn();
+      }
+      throw err;
+    }
+  }
+
+  function openSecurityModal() {
+    if (!AnimeWallAuth.isLoggedIn()) {
+      openAuthModal('login');
+      return;
+    }
+    const user = AnimeWallAuth.getUser();
+    _wipeMfaEphemeralState(false);
+    clearAuthErrors();
+    _setAuthModalView('mfa-security', 'Security & MFA');
+    if (DOM.mfaSecurityBadge) {
+      const roleLabel = _formatRoleLabel(user && user.role);
+      DOM.mfaSecurityBadge.textContent = (user && user.mfa_enabled)
+        ? roleLabel + ' · TOTP Active'
+        : roleLabel + ' · MFA Pending';
+    }
+    _openAuthModalBackdrop();
+  }
+
+  function _handleMfaError(err, bannerEl, fieldEl, fieldErrorEl, submitBtn, isChallengeFlow) {
+    const code = err && err.code;
+    const msg = (err && err.message) || 'MFA verification failed.';
+
+    if (code === 'INVALID_MFA_CHALLENGE' && isChallengeFlow) {
+      _mfaState.challengeToken = null;
+      if (submitBtn) submitBtn.disabled = true;
+      showAuthBannerError(bannerEl, 'Your MFA verification session has expired. Please return to Login and sign in again.');
+      return;
+    }
+    if (err && err.status === 429) {
+      showAuthBannerError(bannerEl, msg || 'Too many MFA attempts. Please wait a minute and try again.');
+      return;
+    }
+    if ((code === 'INVALID_MFA_CODE' || code === 'MFA_CODE_REPLAYED' || code === 'INVALID_RECOVERY_CODE') && fieldEl && fieldErrorEl) {
+      const friendly = code === 'MFA_CODE_REPLAYED'
+        ? 'That code was already used. Wait for the next 30-second code.'
+        : msg;
+      showAuthFieldError(fieldEl, fieldErrorEl, friendly);
+      fieldEl.value = '';
+      fieldEl.focus();
+      return;
+    }
+    showAuthBannerError(bannerEl, msg);
   }
 
   /**
@@ -4294,7 +4667,6 @@
       });
       return;
     }
-    // General error (401, 409, etc.)
     var bannerEl = formType === 'login' ? DOM.loginErrorBanner : DOM.registerErrorBanner;
     showAuthBannerError(bannerEl, err.message || 'An unexpected error occurred.');
   }
@@ -4306,7 +4678,6 @@
     var email = DOM.loginEmail.value.trim();
     var password = DOM.loginPassword.value;
 
-    // Client-side validation
     if (!email) {
       showAuthFieldError(DOM.loginEmail, DOM.loginEmailError, 'Email is required.');
       return;
@@ -4319,12 +4690,164 @@
     setAuthSubmitting('login', true);
     try {
       var result = await AnimeWallAuth.login({ email: email, password: password });
+      DOM.loginPassword.value = '';
+      if (result.mfaRequired) {
+        if (result.mfaStatus === 'enrollment_required') {
+          await _openMfaEnrollScreen(result);
+        } else {
+          _openMfaVerifyScreen(result);
+        }
+        return;
+      }
       closeAuthModal();
       showToast('Welcome back, ' + (result.user.username || 'Curator') + '!', 'success');
     } catch (err) {
       handleAuthValidationErrors(err, 'login');
     } finally {
       setAuthSubmitting('login', false);
+    }
+  }
+
+  async function handleMfaVerifySubmit(e) {
+    e.preventDefault();
+    clearAuthErrors();
+
+    if (!_mfaState.challengeToken) {
+      showAuthBannerError(DOM.mfaVerifyErrorBanner, 'MFA challenge expired or missing. Please sign in again.');
+      if (DOM.mfaVerifySubmitBtn) DOM.mfaVerifySubmitBtn.disabled = true;
+      return;
+    }
+
+    const useRecovery = _mfaState.verifyUseRecovery;
+    const rawOtp = DOM.mfaVerifyOtpInput ? DOM.mfaVerifyOtpInput.value.trim() : '';
+    const rawRecovery = DOM.mfaVerifyRecoveryInput ? DOM.mfaVerifyRecoveryInput.value.trim() : '';
+
+    if (!useRecovery && !rawOtp) {
+      showAuthFieldError(DOM.mfaVerifyOtpInput, DOM.mfaVerifyCodeError, 'Enter the 6-digit code from your authenticator app.');
+      return;
+    }
+    if (useRecovery && !rawRecovery) {
+      showAuthFieldError(DOM.mfaVerifyRecoveryInput, DOM.mfaVerifyRecoveryError, 'Enter a single-use recovery code.');
+      return;
+    }
+
+    setAuthSubmitting('mfa-verify', true);
+    try {
+      const result = await AnimeWallAuth.verifyMfaLogin({
+        challengeToken: _mfaState.challengeToken,
+        otpCode: useRecovery ? null : rawOtp,
+        recoveryCode: useRecovery ? rawRecovery : null,
+      });
+      closeAuthModal();
+      showToast('Verified! Welcome back, ' + ((result.user && result.user.username) || 'Staff') + '.', 'success');
+    } catch (err) {
+      _handleMfaError(
+        err,
+        DOM.mfaVerifyErrorBanner,
+        useRecovery ? DOM.mfaVerifyRecoveryInput : DOM.mfaVerifyOtpInput,
+        useRecovery ? DOM.mfaVerifyRecoveryError : DOM.mfaVerifyCodeError,
+        DOM.mfaVerifySubmitBtn,
+        true
+      );
+    } finally {
+      if (_mfaState.challengeToken && DOM.mfaVerifySubmitBtn) {
+        setAuthSubmitting('mfa-verify', false);
+      } else {
+        setButtonSubmitting(DOM.mfaVerifySubmitBtn, false);
+        if (!_mfaState.challengeToken && DOM.mfaVerifySubmitBtn) {
+          DOM.mfaVerifySubmitBtn.disabled = true;
+        }
+      }
+    }
+  }
+
+  async function handleMfaEnrollSubmit(e) {
+    e.preventDefault();
+    clearAuthErrors();
+
+    if (!_mfaState.challengeToken) {
+      showAuthBannerError(DOM.mfaEnrollErrorBanner, 'MFA enrollment session expired. Please return to Login and try again.');
+      if (DOM.mfaEnrollSubmitBtn) DOM.mfaEnrollSubmitBtn.disabled = true;
+      return;
+    }
+
+    const otp = DOM.mfaEnrollOtpInput ? DOM.mfaEnrollOtpInput.value.trim() : '';
+    if (!otp || otp.length < 6) {
+      showAuthFieldError(DOM.mfaEnrollOtpInput, DOM.mfaEnrollOtpError, 'Enter the 6-digit code shown in your authenticator app.');
+      return;
+    }
+
+    setAuthSubmitting('mfa-enroll', true);
+    try {
+      const result = await AnimeWallAuth.verifyMfaEnrollment({
+        challengeToken: _mfaState.challengeToken,
+        otpCode: otp,
+      });
+      showToast('Two-factor authentication is now active.', 'success');
+      if (result.recoveryCodes && result.recoveryCodes.length > 0) {
+        _openRecoveryCodesScreen(result.recoveryCodes, result.user);
+      } else {
+        closeAuthModal();
+      }
+    } catch (err) {
+      _handleMfaError(
+        err,
+        DOM.mfaEnrollErrorBanner,
+        DOM.mfaEnrollOtpInput,
+        DOM.mfaEnrollOtpError,
+        DOM.mfaEnrollSubmitBtn,
+        true
+      );
+    } finally {
+      setButtonSubmitting(DOM.mfaEnrollSubmitBtn, false);
+      if (!_mfaState.challengeToken && DOM.mfaEnrollSubmitBtn) {
+        DOM.mfaEnrollSubmitBtn.disabled = true;
+      }
+    }
+  }
+
+  async function handleMfaStepupSubmit(e) {
+    e.preventDefault();
+    clearAuthErrors();
+
+    const useRecovery = _mfaState.stepUpUseRecovery;
+    const otp = DOM.mfaStepupOtpInput ? DOM.mfaStepupOtpInput.value.trim() : '';
+    const recovery = DOM.mfaStepupRecoveryInput ? DOM.mfaStepupRecoveryInput.value.trim() : '';
+
+    if (!useRecovery && !otp) {
+      showAuthFieldError(DOM.mfaStepupOtpInput, DOM.mfaStepupOtpError, 'Enter your 6-digit authenticator code.');
+      return;
+    }
+    if (useRecovery && !recovery) {
+      showAuthFieldError(DOM.mfaStepupRecoveryInput, DOM.mfaStepupRecoveryError, 'Enter a single-use recovery code.');
+      return;
+    }
+
+    setAuthSubmitting('mfa-stepup', true);
+    try {
+      const data = await AnimeWallAuth.stepUpMfa({
+        otpCode: useRecovery ? null : otp,
+        recoveryCode: useRecovery ? recovery : null,
+      });
+      const resolveFn = _mfaState.stepUpResolve;
+      _mfaState.stepUpResolve = null;
+      _mfaState.stepUpReject = null;
+      closeAuthModal();
+      showToast('Step-up verification confirmed.', 'success');
+      if (typeof resolveFn === 'function') {
+        resolveFn(data);
+      }
+    } catch (err) {
+      _handleMfaError(
+        err,
+        DOM.mfaStepupErrorBanner,
+        useRecovery ? DOM.mfaStepupRecoveryInput : DOM.mfaStepupOtpInput,
+        useRecovery ? DOM.mfaStepupRecoveryError : DOM.mfaStepupOtpError,
+        DOM.mfaStepupSubmitBtn,
+        false
+      );
+    } finally {
+      setButtonSubmitting(DOM.mfaStepupSubmitBtn, false);
     }
   }
 
@@ -4392,6 +4915,10 @@
     }
     if (DOM.userDropdownEmail) {
       DOM.userDropdownEmail.textContent = user.email || '';
+    }
+    if (DOM.userDropdownSecurity) {
+      const showSecurity = (typeof AnimeWallAuth.isStaffUser === 'function' && AnimeWallAuth.isStaffUser(user)) || Boolean(user.mfa_enabled);
+      DOM.userDropdownSecurity.style.display = showSecurity ? '' : 'none';
     }
 
     DOM.userDropdown.style.display = 'block';
@@ -4462,6 +4989,140 @@
     }
     if (DOM.authRegisterForm) {
       DOM.authRegisterForm.addEventListener('submit', handleRegisterSubmit);
+    }
+    if (DOM.authMfaVerifyForm) {
+      DOM.authMfaVerifyForm.addEventListener('submit', handleMfaVerifySubmit);
+    }
+    if (DOM.authMfaEnrollForm) {
+      DOM.authMfaEnrollForm.addEventListener('submit', handleMfaEnrollSubmit);
+    }
+    if (DOM.authMfaStepupForm) {
+      DOM.authMfaStepupForm.addEventListener('submit', handleMfaStepupSubmit);
+    }
+
+    // MFA controls
+    if (DOM.mfaToggleRecoveryBtn) {
+      DOM.mfaToggleRecoveryBtn.addEventListener('click', function () {
+        clearAuthErrors();
+        _mfaState.verifyUseRecovery = !_mfaState.verifyUseRecovery;
+        _syncVerifyModeUi();
+      });
+    }
+    if (DOM.mfaVerifyBackBtn) {
+      DOM.mfaVerifyBackBtn.addEventListener('click', function () {
+        _wipeMfaEphemeralState(false);
+        switchAuthTab('login');
+        if (DOM.loginEmail) DOM.loginEmail.focus();
+      });
+    }
+    if (DOM.mfaEnrollBackBtn) {
+      DOM.mfaEnrollBackBtn.addEventListener('click', function () {
+        _wipeMfaEphemeralState(false);
+        switchAuthTab('login');
+        if (DOM.loginEmail) DOM.loginEmail.focus();
+      });
+    }
+    if (DOM.mfaCopySecretBtn) {
+      DOM.mfaCopySecretBtn.addEventListener('click', async function () {
+        if (_mfaState.enrollSecret && navigator.clipboard) {
+          try {
+            await navigator.clipboard.writeText(_mfaState.enrollSecret);
+            showToast('Setup key copied to clipboard.', 'success');
+          } catch (_e) { showToast('Copy blocked by browser.', 'error'); }
+        }
+      });
+    }
+    if (DOM.mfaCopyUriBtn) {
+      DOM.mfaCopyUriBtn.addEventListener('click', async function () {
+        if (_mfaState.enrollUri && navigator.clipboard) {
+          try {
+            await navigator.clipboard.writeText(_mfaState.enrollUri);
+            showToast('Provisioning URI copied to clipboard.', 'success');
+          } catch (_e) { showToast('Copy blocked by browser.', 'error'); }
+        }
+      });
+    }
+    if (DOM.mfaRecoveryAckCheckbox) {
+      DOM.mfaRecoveryAckCheckbox.addEventListener('change', function () {
+        if (DOM.mfaRecoveryDoneBtn) {
+          DOM.mfaRecoveryDoneBtn.disabled = !DOM.mfaRecoveryAckCheckbox.checked;
+        }
+      });
+    }
+    if (DOM.mfaCopyRecoveryBtn) {
+      DOM.mfaCopyRecoveryBtn.addEventListener('click', async function () {
+        if (_mfaState.recoveryCodes.length > 0 && navigator.clipboard) {
+          try {
+            await navigator.clipboard.writeText(_mfaState.recoveryCodes.join('\n'));
+            showToast('Recovery codes copied to clipboard.', 'success');
+          } catch (_e) { showToast('Copy blocked by browser.', 'error'); }
+        }
+      });
+    }
+    if (DOM.mfaDownloadRecoveryBtn) {
+      DOM.mfaDownloadRecoveryBtn.addEventListener('click', function () {
+        if (_mfaState.recoveryCodes.length === 0) return;
+        const text = 'AnimeWall Single-Use MFA Recovery Codes\nKeep offline in a secure password manager.\n\n' +
+          _mfaState.recoveryCodes.join('\n') + '\n';
+        const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'animewall-recovery-codes.txt';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      });
+    }
+    if (DOM.mfaRecoveryDoneBtn) {
+      DOM.mfaRecoveryDoneBtn.addEventListener('click', function () {
+        const user = _mfaState.pendingUser || AnimeWallAuth.getUser();
+        closeAuthModal();
+        if (user && user.username) {
+          showToast('Welcome, ' + user.username + '!', 'success');
+        }
+      });
+    }
+    if (DOM.mfaStepupToggleBtn) {
+      DOM.mfaStepupToggleBtn.addEventListener('click', function () {
+        clearAuthErrors();
+        _mfaState.stepUpUseRecovery = !_mfaState.stepUpUseRecovery;
+        _syncStepUpModeUi();
+      });
+    }
+    if (DOM.mfaStepupCancelBtn) {
+      DOM.mfaStepupCancelBtn.addEventListener('click', closeAuthModal);
+    }
+    if (DOM.mfaSecurityCloseBtn) {
+      DOM.mfaSecurityCloseBtn.addEventListener('click', closeAuthModal);
+    }
+    if (DOM.mfaRegenerateCodesBtn) {
+      DOM.mfaRegenerateCodesBtn.addEventListener('click', async function () {
+        clearAuthErrors();
+        setAuthSubmitting('mfa-security', true);
+        try {
+          const result = await withStepUpMfa(function () {
+            return AnimeWallAuth.regenerateRecoveryCodes();
+          }, { description: 'Confirm a fresh authenticator code to replace all existing recovery codes.' });
+          if (result && result.recoveryCodes && result.recoveryCodes.length > 0) {
+            _openRecoveryCodesScreen(result.recoveryCodes, result.user);
+            showToast('Generated new single-use recovery codes.', 'success');
+          }
+        } catch (err) {
+          if (err && err.code !== 'STEP_UP_CANCELLED') {
+            showAuthBannerError(DOM.mfaSecurityErrorBanner, (err && err.message) || 'Could not regenerate recovery codes.');
+          }
+        } finally {
+          setAuthSubmitting('mfa-security', false);
+        }
+      });
+    }
+    if (DOM.userDropdownSecurity) {
+      DOM.userDropdownSecurity.addEventListener('click', function () {
+        closeUserDropdown();
+        openSecurityModal();
+      });
     }
 
     // User dropdown
@@ -4554,6 +5215,9 @@
     clearAllFavorites: clearAllFavorites,
     handleNewsletter: handleNewsletter,
     selectCommandItem: selectCommandItem,
+    withStepUpMfa: withStepUpMfa,
+    requestStepUpMfa: requestStepUpMfa,
+    openSecurityModal: openSecurityModal,
     showToast: showToast
   };
 

@@ -335,9 +335,29 @@ const AnimeWallAPI = (function () {
       errPayload.request_id || null
     );
 
-    // Handle 401 — attempt single transparent cookie refresh on auth calls before expiring
-    const isAuthLifecyclePath = path === '/auth/login' || path === '/auth/register' || path === '/auth/refresh';
-    if (response.status === 401 && options.auth && !isAuthLifecyclePath && !options._retriedRefresh) {
+    // Handle 401 — attempt single transparent cookie refresh on auth calls before expiring.
+    // Never wipe an active session when MFA code/challenge verification fails on /auth/mfa/*.
+    const _mfaVerificationErrorCodes = new Set([
+      'INVALID_MFA_CODE',
+      'MFA_CODE_REPLAYED',
+      'INVALID_RECOVERY_CODE',
+      'INVALID_MFA_CHALLENGE',
+    ]);
+    const isMfaVerificationError = _mfaVerificationErrorCodes.has(apiErr.code);
+    const isAuthLifecyclePath = path === '/auth/login' ||
+      path === '/auth/register' ||
+      path === '/auth/refresh' ||
+      path === '/auth/mfa/enroll/begin' ||
+      path === '/auth/mfa/enroll/verify' ||
+      path === '/auth/mfa/verify';
+
+    if (
+      response.status === 401 &&
+      options.auth &&
+      !isAuthLifecyclePath &&
+      !isMfaVerificationError &&
+      !options._retriedRefresh
+    ) {
       try {
         await auth.refresh();
         return await request(method, path, Object.assign({}, options, { _retriedRefresh: true }));
@@ -346,7 +366,12 @@ const AnimeWallAPI = (function () {
       }
     }
 
-    if (response.status === 401) {
+    const isStatelessChallengeOrFactor401 = isMfaVerificationError ||
+      path === '/auth/login' ||
+      path === '/auth/register' ||
+      (path.startsWith('/auth/mfa/') && !options.auth);
+
+    if (response.status === 401 && !isStatelessChallengeOrFactor401) {
       _clearCsrfToken();
       _scrubLegacyTokenStorage();
       try { sessionStorage.removeItem('animewall_user'); } catch (_e) { /* ignore */ }
@@ -507,6 +532,116 @@ const AnimeWallAPI = (function () {
         _clearCsrfToken();
       }
     },
+
+    /** POST /auth/mfa/enroll/begin → { data: { secret, otpauth_uri, issuer, digits, period_seconds } } */
+    beginMfaEnrollment: async function ({ challengeToken } = {}) {
+      const hasChallenge = Boolean(challengeToken);
+      const res = await request('POST', '/auth/mfa/enroll/begin', {
+        body: hasChallenge ? { challenge_token: challengeToken } : {},
+        auth: !hasChallenge,
+      });
+      return res.data;
+    },
+
+    /** POST /auth/mfa/enroll/verify → { data: AuthTokenData (cookie session + one-time recovery_codes) } */
+    verifyMfaEnrollment: async function ({ challengeToken, otpCode } = {}) {
+      const hasChallenge = Boolean(challengeToken);
+      const body = { otp_code: String(otpCode || '').trim() };
+      if (hasChallenge) {
+        body.challenge_token = challengeToken;
+      }
+      const res = await request('POST', '/auth/mfa/enroll/verify', {
+        body,
+        auth: !hasChallenge,
+      });
+      if (res && res.data && res.data.csrf_token) {
+        _setCsrfToken(res.data.csrf_token);
+      }
+      return res.data;
+    },
+
+    /** POST /auth/mfa/verify → { data: AuthTokenData (cookie session) } */
+    verifyMfa: async function ({ challengeToken, otpCode, recoveryCode } = {}) {
+      const hasChallenge = Boolean(challengeToken);
+      const body = {};
+      if (hasChallenge) {
+        body.challenge_token = challengeToken;
+      }
+      if (otpCode && String(otpCode).trim()) {
+        body.otp_code = String(otpCode).trim();
+      } else if (recoveryCode && String(recoveryCode).trim()) {
+        body.recovery_code = String(recoveryCode).trim();
+      }
+      const res = await request('POST', '/auth/mfa/verify', {
+        body,
+        auth: !hasChallenge,
+      });
+      if (res && res.data && res.data.csrf_token) {
+        _setCsrfToken(res.data.csrf_token);
+      }
+      return res.data;
+    },
+
+    /** POST /auth/mfa/step-up → { data: { step_up_verified, mfa_verified_at, step_up_expires_in } } */
+    stepUpMfa: async function ({ otpCode, recoveryCode } = {}) {
+      const body = {};
+      if (otpCode && String(otpCode).trim()) {
+        body.otp_code = String(otpCode).trim();
+      } else if (recoveryCode && String(recoveryCode).trim()) {
+        body.recovery_code = String(recoveryCode).trim();
+      }
+      const res = await request('POST', '/auth/mfa/step-up', {
+        body,
+        auth: true,
+      });
+      return res.data;
+    },
+
+    /** POST /auth/mfa/recovery-codes/regenerate → { data: AuthTokenData (new recovery_codes) } */
+    regenerateRecoveryCodes: async function () {
+      const res = await request('POST', '/auth/mfa/recovery-codes/regenerate', {
+        auth: true,
+      });
+      if (res && res.data && res.data.csrf_token) {
+        _setCsrfToken(res.data.csrf_token);
+      }
+      return res.data;
+    },
+  };
+
+  // --- Admin (existing endpoints; step-up handled cleanly via callers) -------
+  const admin = {
+    /** GET /admin/users → AdminUserListResponse */
+    listUsers: async function (params = {}) {
+      return await request('GET', '/admin/users', { params, auth: true });
+    },
+
+    /** PATCH /admin/users/{userId} → MessageResponse (may require step-up MFA) */
+    updateUser: async function (userId, payload) {
+      const res = await request('PATCH', `/admin/users/${encodeURIComponent(userId)}`, {
+        body: payload,
+        auth: true,
+      });
+      return res.data;
+    },
+
+    /** POST /admin/users/{userId}/mfa/reset → MessageResponse (Owner + step-up MFA required) */
+    resetUserMfa: async function (userId, payload = {}) {
+      const res = await request('POST', `/admin/users/${encodeURIComponent(userId)}/mfa/reset`, {
+        body: payload,
+        auth: true,
+      });
+      return res.data;
+    },
+
+    /** PATCH /admin/rights/{rightsId} → MessageResponse (requires step-up MFA) */
+    reviewRights: async function (rightsId, payload) {
+      const res = await request('PATCH', `/admin/rights/${encodeURIComponent(rightsId)}`, {
+        body: payload,
+        auth: true,
+      });
+      return res.data;
+    },
   };
 
   // --- Favorites ------------------------------------------------------------
@@ -562,6 +697,7 @@ const AnimeWallAPI = (function () {
     wallpapers,
     collections,
     auth,
+    admin,
     favorites,
     newsletter,
   };

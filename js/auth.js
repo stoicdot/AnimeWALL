@@ -17,6 +17,7 @@ const AnimeWallAuth = (function () {
   'use strict';
 
   const USER_KEY = 'animewall_user';
+  const STAFF_ROLES = new Set(['owner', 'admin', 'sub_admin', 'support']);
 
   let _user = null;
   let _validationStatus = 'none';
@@ -27,11 +28,32 @@ const AnimeWallAuth = (function () {
   function _scrubLegacyJwtStorage() {
     try { sessionStorage.removeItem('animewall_token'); } catch (_e) { /* ignore */ }
     try { localStorage.removeItem('animewall_token'); } catch (_e) { /* ignore */ }
+    const forbiddenMfaKeys = [
+      'animewall_mfa_secret',
+      'animewall_mfa_challenge',
+      'animewall_recovery_codes',
+      'animewall_otpauth_uri',
+    ];
+    forbiddenMfaKeys.forEach(function (k) {
+      try { sessionStorage.removeItem(k); } catch (_e) { /* ignore */ }
+      try { localStorage.removeItem(k); } catch (_e) { /* ignore */ }
+    });
+  }
+
+  function _sanitizePublicUser(user) {
+    if (!user || typeof user !== 'object') return null;
+    return {
+      id: user.id,
+      username: user.username,
+      email: user.email,
+      role: user.role,
+      mfa_enabled: Boolean(user.mfa_enabled),
+    };
   }
 
   function _saveSession(user) {
     _scrubLegacyJwtStorage();
-    _user = user || null;
+    _user = _sanitizePublicUser(user);
     try {
       if (_user) {
         sessionStorage.setItem(USER_KEY, JSON.stringify(_user));
@@ -94,16 +116,82 @@ const AnimeWallAuth = (function () {
     _validationStatus = 'valid';
     _lastValidationError = null;
     _dispatchAuthChanged();
-    return { user: data.user };
+    return { user: _user };
   }
 
   async function login({ email, password }) {
     const data = await AnimeWallAPI.auth.login({ email, password });
+    if (data && (data.token_type === 'mfa_required' || data.mfa_required)) {
+      _clearSession();
+      _validationStatus = 'none';
+      _lastValidationError = null;
+      return {
+        mfaRequired: true,
+        mfaStatus: data.mfa_status || 'verify',
+        challengeToken: data.challenge_token || null,
+        expiresIn: data.expires_in || 300,
+        user: _sanitizePublicUser(data.user),
+      };
+    }
     _saveSession(data.user);
     _validationStatus = 'valid';
     _lastValidationError = null;
     _dispatchAuthChanged();
-    return { user: data.user };
+    return { mfaRequired: false, user: _user };
+  }
+
+  async function beginMfaEnrollment({ challengeToken } = {}) {
+    return await AnimeWallAPI.auth.beginMfaEnrollment({ challengeToken });
+  }
+
+  async function verifyMfaEnrollment({ challengeToken, otpCode } = {}) {
+    const data = await AnimeWallAPI.auth.verifyMfaEnrollment({ challengeToken, otpCode });
+    if (data && data.user) {
+      _saveSession(data.user);
+      _validationStatus = 'valid';
+      _lastValidationError = null;
+      _dispatchAuthChanged();
+    }
+    return {
+      user: _user || _sanitizePublicUser(data && data.user),
+      mfaVerified: Boolean(data && data.mfa_verified),
+      recoveryCodes: (data && Array.isArray(data.recovery_codes)) ? data.recovery_codes.slice() : [],
+    };
+  }
+
+  async function verifyMfaLogin({ challengeToken, otpCode, recoveryCode } = {}) {
+    const data = await AnimeWallAPI.auth.verifyMfa({ challengeToken, otpCode, recoveryCode });
+    if (data && data.user) {
+      _saveSession(data.user);
+      _validationStatus = 'valid';
+      _lastValidationError = null;
+      _dispatchAuthChanged();
+    }
+    return {
+      user: _user || _sanitizePublicUser(data && data.user),
+      mfaVerified: Boolean(data && data.mfa_verified),
+    };
+  }
+
+  async function stepUpMfa({ otpCode, recoveryCode } = {}) {
+    return await AnimeWallAPI.auth.stepUpMfa({ otpCode, recoveryCode });
+  }
+
+  async function regenerateRecoveryCodes() {
+    const data = await AnimeWallAPI.auth.regenerateRecoveryCodes();
+    if (data && data.user) {
+      _saveSession(data.user);
+      _dispatchAuthChanged();
+    }
+    return {
+      user: _user || _sanitizePublicUser(data && data.user),
+      recoveryCodes: (data && Array.isArray(data.recovery_codes)) ? data.recovery_codes.slice() : [],
+    };
+  }
+
+  function isStaffUser(user) {
+    const target = user || _user;
+    return Boolean(target && typeof target.role === 'string' && STAFF_ROLES.has(target.role));
   }
 
   async function logout() {
@@ -167,7 +255,7 @@ const AnimeWallAuth = (function () {
         _dispatchValidationStateEvent('valid', null);
         return true;
       } catch (err) {
-        if (err && err.status === 401) {
+        if (err && (err.status === 401 || (err.status === 403 && err.code === 'MFA_REQUIRED'))) {
           _clearSession();
           _validationStatus = 'invalid';
           _lastValidationError = err;
@@ -246,6 +334,12 @@ const AnimeWallAuth = (function () {
     register: register,
     login: login,
     logout: logout,
+    beginMfaEnrollment: beginMfaEnrollment,
+    verifyMfaEnrollment: verifyMfaEnrollment,
+    verifyMfaLogin: verifyMfaLogin,
+    stepUpMfa: stepUpMfa,
+    regenerateRecoveryCodes: regenerateRecoveryCodes,
+    isStaffUser: isStaffUser,
     validateSession: validateSession,
     retryValidation: retryValidation,
     getValidationStatus: getValidationStatus,
