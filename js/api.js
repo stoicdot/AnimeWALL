@@ -628,6 +628,90 @@ const AnimeWallAPI = (function () {
       return await request('GET', '/admin/submissions', { params, auth: true });
     },
 
+    /** PATCH /admin/submissions/{publicId} → approve/reject submission */
+    moderateSubmission: async function (publicId, payload) {
+      const res = await request('PATCH', `/admin/submissions/${encodeURIComponent(publicId)}`, {
+        body: payload,
+        auth: true,
+      });
+      return res.data;
+    },
+
+    /** GET /admin/wallpapers/{publicId}/rights → inspect wallpaper rights */
+    getWallpaperRights: async function (publicId) {
+      const res = await request('GET', `/admin/wallpapers/${encodeURIComponent(publicId)}/rights`, { auth: true });
+      return res.data;
+    },
+
+    /** POST /admin/rights/cleanup-expired → deactivate expired rights wallpapers */
+    cleanupExpiredRights: async function () {
+      const res = await request('POST', '/admin/rights/cleanup-expired', { auth: true });
+      return res.data;
+    },
+
+    /** PATCH /admin/wallpapers/{publicId} → update metadata/publish/featured */
+    patchWallpaper: async function (publicId, payload) {
+      const res = await request('PATCH', `/admin/wallpapers/${encodeURIComponent(publicId)}`, {
+        body: payload,
+        auth: true,
+      });
+      return res.data;
+    },
+
+    /** DELETE /admin/wallpapers/{publicId} → soft-delete wallpaper */
+    deleteWallpaper: async function (publicId) {
+      const res = await request('DELETE', `/admin/wallpapers/${encodeURIComponent(publicId)}`, { auth: true });
+      return res.data;
+    },
+
+    /** POST /admin/categories → create category */
+    createCategory: async function (payload) {
+      const res = await request('POST', '/admin/categories', { body: payload, auth: true });
+      return res.data;
+    },
+
+    /** PATCH /admin/categories/{slug} → update category */
+    patchCategory: async function (slug, payload) {
+      const res = await request('PATCH', `/admin/categories/${encodeURIComponent(slug)}`, { body: payload, auth: true });
+      return res.data;
+    },
+
+    /** DELETE /admin/categories/{slug} → deactivate category */
+    deactivateCategory: async function (slug) {
+      const res = await request('DELETE', `/admin/categories/${encodeURIComponent(slug)}`, { auth: true });
+      return res.data;
+    },
+
+    /** POST /admin/collections → create collection */
+    createCollection: async function (payload) {
+      const res = await request('POST', '/admin/collections', { body: payload, auth: true });
+      return res.data;
+    },
+
+    /** PATCH /admin/collections/{slug} → update collection */
+    patchCollection: async function (slug, payload) {
+      const res = await request('PATCH', `/admin/collections/${encodeURIComponent(slug)}`, { body: payload, auth: true });
+      return res.data;
+    },
+
+    /** DELETE /admin/collections/{slug} → deactivate collection */
+    deactivateCollection: async function (slug) {
+      const res = await request('DELETE', `/admin/collections/${encodeURIComponent(slug)}`, { auth: true });
+      return res.data;
+    },
+
+    /** POST /admin/collections/{slug}/wallpapers → attach wallpaper */
+    addCollectionWallpaper: async function (slug, payload) {
+      const res = await request('POST', `/admin/collections/${encodeURIComponent(slug)}/wallpapers`, { body: payload, auth: true });
+      return res.data;
+    },
+
+    /** DELETE /admin/collections/{slug}/wallpapers/{publicId} → detach wallpaper */
+    removeCollectionWallpaper: async function (slug, publicId) {
+      const res = await request('DELETE', `/admin/collections/${encodeURIComponent(slug)}/wallpapers/${encodeURIComponent(publicId)}`, { auth: true });
+      return res.data;
+    },
+
     /** GET /admin/audit-logs → paginated persistent audit log records */
     listAuditLogs: async function (params = {}) {
       const res = await request('GET', '/admin/audit-logs', { params, auth: true });
@@ -703,6 +787,15 @@ const AnimeWallAPI = (function () {
     },
   };
 
+  // --- Submissions ----------------------------------------------------------
+  const submissions = {
+    /** GET /submissions/me → current user's submitted wallpapers */
+    mySubmissions: async function () {
+      const res = await request('GET', '/submissions/me', { auth: true });
+      return res;
+    },
+  };
+
   // --- Newsletter -----------------------------------------------------------
   const newsletter = {
     /**
@@ -736,6 +829,7 @@ const AnimeWallAPI = (function () {
     collections,
     auth,
     admin,
+    submissions,
     favorites,
     newsletter,
   };

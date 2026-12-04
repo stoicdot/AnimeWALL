@@ -1034,6 +1034,69 @@
       </div>
     </div>
 
+    <!-- ------------------------------------------------------------------
+         VIEW 7: ROLE-BASED DASHBOARD (Owner / Admin / Sub-Admin / Support / User)
+         ------------------------------------------------------------------ -->
+    <div id="dashboard-view" class="view-section">
+      <div class="container section-pad">
+        <div class="dashboard-header-bar">
+          <div>
+            <div class="section-label-group">
+              <span class="section-label" id="dashboard-role-badge">Workspace</span>
+              <span class="section-kanji-tag" id="dashboard-kanji-tag">管理 — WORKSPACE</span>
+            </div>
+            <h1 class="section-title" id="dashboard-title">Dashboard</h1>
+            <p class="section-description" id="dashboard-subtitle">
+              Role-scoped workspace powered directly by server-verified permissions.
+            </p>
+          </div>
+          <div class="dashboard-header-actions">
+            <button type="button" class="btn-secondary" id="dashboard-refresh-btn">Refresh Data</button>
+            <a href="#explore" class="btn-secondary">Back to Gallery</a>
+          </div>
+        </div>
+
+        <div class="auth-error-banner" id="dashboard-alert-banner" style="display:none; margin-bottom:1.25rem;"></div>
+
+        <!-- Permission-gated horizontal module tabs -->
+        <div class="dashboard-tabs-bar" id="dashboard-tabs-bar" role="tablist" aria-label="Dashboard Modules"></div>
+
+        <!-- Module Content Container -->
+        <div class="dashboard-module-host" id="dashboard-module-host"></div>
+
+        <!-- Reusable Sub-Admin Permission Editor Modal (Owner only) -->
+        <div class="auth-modal-backdrop" id="rbac-perm-modal" aria-hidden="true">
+          <div class="auth-modal-container dashboard-perm-modal-container" role="dialog" aria-modal="true" aria-labelledby="rbac-perm-modal-title">
+            <div class="auth-modal-header">
+              <div class="auth-modal-title-row">
+                <div class="hanko-stamp">権</div>
+                <h2 class="auth-modal-title" id="rbac-perm-modal-title">Sub-Admin Permissions</h2>
+              </div>
+              <button type="button" class="modal-close-btn" id="rbac-perm-close-btn" aria-label="Close Permission Editor">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:20px;height:20px;">
+                  <line x1="18" y1="6" x2="6" y2="18"></line>
+                  <line x1="6" y1="6" x2="18" y2="18"></line>
+                </svg>
+              </button>
+            </div>
+            <div class="auth-form">
+              <p class="mfa-description" id="rbac-perm-target-summary"></p>
+              <div class="dashboard-perm-list" id="rbac-perm-list"></div>
+              <div class="auth-form-group">
+                <label class="auth-label" for="rbac-perm-reason">Audit Reason</label>
+                <input type="text" id="rbac-perm-reason" class="auth-input" maxlength="500" placeholder="Reason for permission update (recorded in audit logs)">
+              </div>
+              <div class="auth-error-banner" id="rbac-perm-error-banner" style="display:none;"></div>
+              <div class="mfa-recovery-actions">
+                <button type="button" class="btn-secondary mfa-inline-btn" id="rbac-perm-cancel-btn">Cancel</button>
+                <button type="button" class="btn-primary mfa-inline-btn" id="rbac-perm-save-btn">Save &amp; Revoke Sessions</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
   </main>
 
   <!-- ======================================================================
@@ -1527,6 +1590,15 @@
     </div>
     <div class="user-dropdown-divider"></div>
     <div class="user-dropdown-workspace-nav" id="user-dropdown-workspace-nav" style="display:none;"></div>
+    <a href="#dashboard" class="user-dropdown-item" id="user-dropdown-dashboard">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:15px;height:15px;">
+        <rect x="3" y="3" width="7" height="7"></rect>
+        <rect x="14" y="3" width="7" height="7"></rect>
+        <rect x="14" y="14" width="7" height="7"></rect>
+        <rect x="3" y="14" width="7" height="7"></rect>
+      </svg>
+      <span id="user-dropdown-dashboard-label">My Dashboard</span>
+    </a>
     <a href="#favorites" class="user-dropdown-item" id="user-dropdown-favorites">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:15px;height:15px;">
         <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path>
@@ -1674,9 +1746,10 @@
   <!-- Scripts -->
   <script src="js/config.js?v=1.0"></script>
   <script src="js/qr.js?v=1.0"></script>
-  <script src="js/api.js?v=5.4"></script>
-  <script src="js/auth.js?v=5.3"></script>
+  <script src="js/api.js?v=5.5"></script>
+  <script src="js/auth.js?v=5.4"></script>
   <script src="js/data.js?v=5.1"></script>
-  <script src="js/app.js?v=5.4"></script>
+  <script src="js/dashboard.js?v=1.0"></script>
+  <script src="js/app.js?v=5.5"></script>
 </body>
 </html>

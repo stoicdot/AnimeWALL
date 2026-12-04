@@ -255,15 +255,15 @@ const AnimeWallAuth = (function () {
     }
 
     const candidates = [
-      { id: 'overview', label: 'Metrics Overview', hash: '#workspace-overview', permission: 'dashboard:metrics.read' },
-      { id: 'submissions-queue', label: 'Submission Queue', hash: '#workspace-submissions', permission: 'submissions:read' },
-      { id: 'submissions-moderate', label: 'Moderate Submissions', hash: '#workspace-moderate', permission: 'submissions:moderate' },
-      { id: 'rights-review', label: 'Rights & Licensing', hash: '#workspace-rights', permission: 'rights:manage' },
-      { id: 'rights-inspect', label: 'Rights Inspection', hash: '#workspace-rights-read', permission: 'wallpapers:rights.read' },
-      { id: 'catalog-ops', label: 'Catalog Operations', hash: '#workspace-catalog', permission: 'wallpapers:edit' },
-      { id: 'user-lookup', label: 'User Lookup', hash: '#workspace-users', permission: 'users:read' },
-      { id: 'role-governance', label: 'Role & Sub-Admin Governance', hash: '#workspace-governance', permission: 'sub_admins:permissions.manage' },
-      { id: 'audit-logs', label: 'Security Audit Logs', hash: '#workspace-audit-logs', permission: 'audit:logs.read' },
+      { id: 'overview', label: 'Metrics Overview', hash: '#dashboard/overview', permission: 'dashboard:metrics.read' },
+      { id: 'submissions-queue', label: 'Submission Queue', hash: '#dashboard/submissions', permission: 'submissions:read' },
+      { id: 'submissions-moderate', label: 'Moderate Submissions', hash: '#dashboard/submissions', permission: 'submissions:moderate' },
+      { id: 'rights-review', label: 'Rights & Licensing', hash: '#dashboard/submissions', permission: 'rights:manage' },
+      { id: 'rights-inspect', label: 'Rights Inspection', hash: '#dashboard/submissions', permission: 'wallpapers:rights.read' },
+      { id: 'catalog-ops', label: 'Catalog Operations', hash: '#dashboard/catalog', permission: 'wallpapers:edit' },
+      { id: 'user-lookup', label: 'User Lookup', hash: '#dashboard/users', permission: 'users:read' },
+      { id: 'role-governance', label: 'Role & Sub-Admin Governance', hash: '#dashboard/users', permission: 'sub_admins:permissions.manage' },
+      { id: 'audit-logs', label: 'Security Audit Logs', hash: '#dashboard/audit-logs', permission: 'audit:logs.read' },
     ];
 
     const granted = new Set(getPermissions(target));

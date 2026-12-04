@@ -190,6 +190,8 @@
     userDropdownEmail: document.getElementById('user-dropdown-email'),
     userDropdownRoleBadge: document.getElementById('user-dropdown-role-badge'),
     userDropdownWorkspaceNav: document.getElementById('user-dropdown-workspace-nav'),
+    userDropdownDashboard: document.getElementById('user-dropdown-dashboard'),
+    userDropdownDashboardLabel: document.getElementById('user-dropdown-dashboard-label'),
     userDropdownFavorites: document.getElementById('user-dropdown-favorites'),
     userDropdownSecurity: document.getElementById('user-dropdown-security'),
     userDropdownLogout: document.getElementById('user-dropdown-logout'),
@@ -202,7 +204,8 @@
       collections: document.getElementById('collections-view'),
       'collection-detail': document.getElementById('collection-detail-view'),
       favorites: document.getElementById('favorites-view'),
-      about: document.getElementById('about-view')
+      about: document.getElementById('about-view'),
+      dashboard: document.getElementById('dashboard-view')
     },
 
     // Homepage Containers
@@ -598,6 +601,14 @@
       return;
     }
 
+    if (routePath === 'dashboard' || routePath.startsWith('dashboard/') || routePath.startsWith('workspace-')) {
+      const requestedModule = routePath === 'dashboard'
+        ? null
+        : (routePath.startsWith('dashboard/') ? routePath.slice('dashboard/'.length) : routePath);
+      switchView('dashboard', { dashboardModule: requestedModule });
+      return;
+    }
+
     // Standard view routing
     const validViews = ['home', 'explore', 'categories', 'collections', 'favorites', 'about'];
     const targetView = validViews.includes(routePath) ? routePath : 'home';
@@ -658,6 +669,17 @@
       loadHomeCollections();
     } else if (viewName === 'favorites') {
       loadAndRenderFavoritesView();
+    } else if (viewName === 'dashboard') {
+      if (typeof AnimeWallDashboard !== 'undefined') {
+        AnimeWallDashboard.open(options && options.dashboardModule, { force: true }).then((result) => {
+          if (!result || !result.allowed) {
+            AppState.lastHashHandled = '#home';
+            history.replaceState(null, '', '#home');
+            switchView('home');
+            openAuthModal('login');
+          }
+        });
+      }
     }
 
     // Scroll to top
@@ -4955,7 +4977,13 @@
               window.dispatchEvent(new CustomEvent('animewall:workspace-navigate', {
                 detail: { scope: navModel.scope, item: item },
               }));
-              showToast(navModel.workspaceLabel + ': ' + item.label, 'info');
+              const nextHash = item.hash || '#dashboard';
+              AppState.lastHashHandled = nextHash;
+              if (window.location.hash !== nextHash) {
+                history.pushState(null, '', nextHash);
+              }
+              const seg = nextHash.startsWith('#dashboard/') ? nextHash.slice('#dashboard/'.length) : null;
+              switchView('dashboard', { dashboardModule: seg });
             });
             DOM.userDropdownWorkspaceNav.appendChild(btn);
           });
@@ -4964,6 +4992,10 @@
       } else {
         DOM.userDropdownWorkspaceNav.style.display = 'none';
       }
+    }
+    if (DOM.userDropdownDashboardLabel && typeof AnimeWallAuth.getDashboardNavModel === 'function') {
+      const m = AnimeWallAuth.getDashboardNavModel(user);
+      DOM.userDropdownDashboardLabel.textContent = (m && m.workspaceLabel) || 'My Dashboard';
     }
     if (DOM.userDropdownSecurity) {
       const showSecurity = (typeof AnimeWallAuth.isStaffUser === 'function' && AnimeWallAuth.isStaffUser(user)) || Boolean(user.mfa_enabled);
@@ -5189,6 +5221,14 @@
         closeUserDropdown();
       });
     }
+    if (DOM.userDropdownDashboard) {
+      DOM.userDropdownDashboard.addEventListener('click', function () {
+        closeUserDropdown();
+      });
+    }
+    if (typeof AnimeWallDashboard !== 'undefined' && typeof AnimeWallDashboard.setupListeners === 'function') {
+      AnimeWallDashboard.setupListeners();
+    }
 
     // Close user dropdown when clicking outside
     document.addEventListener('click', function (e) {
@@ -5219,6 +5259,14 @@
           if (AppState.currentView === 'favorites') {
             loadAndRenderFavoritesView();
           }
+          if (typeof AnimeWallDashboard !== 'undefined') {
+            AnimeWallDashboard.wipe();
+          }
+          if (AppState.currentView === 'dashboard') {
+            AppState.lastHashHandled = '#home';
+            history.replaceState(null, '', '#home');
+            switchView('home');
+          }
         }
       });
     }
@@ -5240,6 +5288,14 @@
       if (!isAuthModalOpen && now - lastSessionExpiredToastAt > 1500) {
         lastSessionExpiredToastAt = now;
         showToast('Session expired. Please log in again.', 'info');
+      }
+      if (typeof AnimeWallDashboard !== 'undefined') {
+        AnimeWallDashboard.wipe();
+      }
+      if (AppState.currentView === 'dashboard') {
+        AppState.lastHashHandled = '#home';
+        history.replaceState(null, '', '#home');
+        switchView('home');
       }
       updateNavAuthState();
     });
