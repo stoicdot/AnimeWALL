@@ -19,9 +19,16 @@ TEST_PASSWORD = "AnimeWall-Test-Password-123!"
 class FakeSession:
     def __init__(self, user=None):
         self.user = user
+        self.added = []
 
     async def scalar(self, _statement):
         return self.user
+
+    def add(self, obj):
+        self.added.append(obj)
+
+    async def commit(self):
+        return None
 
 
 def make_user(*, is_active=True):
@@ -75,14 +82,19 @@ async def test_login_with_correct_credentials(client):
 
     assert payload["user"]["username"] == "stoic_user"
     assert payload["user"]["role"] == "user"
-    assert payload["token_type"] == "bearer"
+    assert payload["token_type"] == "cookie"
     assert payload["expires_in"] == 900
+    assert "access_token" not in payload
+    assert "refresh_token" not in payload
+    assert payload["csrf_token"]
 
-    claims = decode_access_token(payload["access_token"])
+    claims = decode_access_token(response.cookies["aw_access"])
 
     assert claims is not None
     assert claims["sub"] == str(user.id)
     assert claims["token_version"] == 0
+    assert response.cookies.get("aw_refresh")
+    assert response.cookies.get("aw_csrf") == payload["csrf_token"]
 
 
 @pytest.mark.asyncio

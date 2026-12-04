@@ -26,6 +26,9 @@ def create_access_token(
     subject: UUID | str,
     token_version: int,
     expires_delta: timedelta | None = None,
+    *,
+    session_id: UUID | str | None = None,
+    csrf_hash: str | None = None,
 ) -> str:
     """Create a short-lived signed access token."""
 
@@ -44,13 +47,17 @@ def create_access_token(
     if expires_at <= now:
         raise ValueError("Token expiry must be in the future.")
 
-    payload = {
+    payload: dict[str, Any] = {
         "sub": str(subject),
         "iat": now,
         "exp": expires_at,
         "type": "access",
         "token_version": token_version,
     }
+    if session_id is not None:
+        payload["sid"] = str(session_id)
+    if csrf_hash is not None:
+        payload["csrf_h"] = csrf_hash
 
     return jwt.encode(
         payload,
@@ -90,6 +97,12 @@ def decode_access_token(
             return None
 
         if isinstance(payload.get("token_version"), bool):
+            return None
+
+        if "sid" in payload and not isinstance(payload.get("sid"), str):
+            return None
+
+        if "csrf_h" in payload and not isinstance(payload.get("csrf_h"), str):
             return None
 
         return payload

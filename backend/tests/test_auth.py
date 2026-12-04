@@ -28,6 +28,7 @@ class FakeSession:
     def __init__(self, existing_user=None):
         self.existing_user = existing_user
         self.added_user = None
+        self.added_session = None
 
     def begin(self):
         return FakeTransaction()
@@ -35,12 +36,18 @@ class FakeSession:
     async def scalar(self, _statement):
         return self.existing_user
 
-    def add(self, user):
-        self.added_user = user
+    def add(self, obj):
+        if hasattr(obj, "email"):
+            self.added_user = obj
+        elif hasattr(obj, "token_hash"):
+            self.added_session = obj
 
     async def flush(self):
         if self.added_user is not None:
             self.added_user.id = uuid4()
+
+    async def commit(self):
+        return None
 
 
 @pytest.fixture
@@ -92,10 +99,14 @@ async def test_register_creates_user_and_returns_access_token(client):
     assert user_data["email"] == "test@example.com"
     assert user_data["role"] == "user"
 
-    assert payload["token_type"] == "bearer"
+    assert payload["token_type"] == "cookie"
     assert payload["expires_in"] == 900
+    assert "access_token" not in payload
+    assert "refresh_token" not in payload
+    assert payload["csrf_token"]
 
     assert session.added_user is not None
+    assert session.added_session is not None
     assert session.added_user.password_hash != (
         "AnimeWall-Test-Password-123!"
     )
@@ -104,10 +115,12 @@ async def test_register_creates_user_and_returns_access_token(client):
         session.added_user.password_hash,
     )
 
-    claims = decode_access_token(payload["access_token"])
+    claims = decode_access_token(response.cookies["aw_access"])
 
     assert claims is not None
     assert claims["sub"] == str(session.added_user.id)
+    assert response.cookies.get("aw_refresh")
+    assert response.cookies.get("aw_csrf") == payload["csrf_token"]
 
 
 @pytest.mark.asyncio

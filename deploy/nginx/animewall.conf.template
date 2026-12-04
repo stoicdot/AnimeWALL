@@ -55,6 +55,8 @@ server {
     add_header X-Frame-Options "DENY" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()" always;
+    # Restrictive frontend CSP (add https://api.YOUR_DOMAIN.example to connect-src when using split origins)
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https://*.supabase.co https://images.unsplash.com data: blob:; connect-src 'self' https://*.supabase.co; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
 
     # Keep runtime config fresh so environment endpoint updates take effect immediately
     location = /js/config.js {
@@ -73,7 +75,7 @@ server {
     }
 
     # Auth endpoints — tighter edge throttling before backend Redis limiter
-    location ~ ^/api/auth/(login|register)$ {
+    location ~ ^/api/auth/(login|register|refresh|logout)$ {
         limit_req zone=animewall_api_auth burst=5 nodelay;
         proxy_pass http://animewall_backend;
         proxy_http_version 1.1;
@@ -123,6 +125,8 @@ server {
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-Frame-Options "DENY" always;
         add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https://*.supabase.co https://images.unsplash.com data: blob:; connect-src 'self' https://*.supabase.co; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
         try_files $uri $uri/ /index.html;
     }
 }

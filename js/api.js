@@ -176,15 +176,51 @@ const AnimeWallAPI = (function () {
   }
 
   // ========================================================================
-  // Token accessor (reads from sessionStorage via auth.js)
+  // Cookie Session & CSRF Helpers (no browser-stored JWTs)
   // ========================================================================
-  function _getToken() {
-    try {
-      return sessionStorage.getItem('animewall_token');
-    } catch (_e) {
-      return null;
+  let _csrfTokenMemory = null;
+  let _refreshPromise = null;
+
+  function _readCookie(name) {
+    if (typeof document === 'undefined' || !document.cookie) return null;
+    const prefix = `${name}=`;
+    const parts = document.cookie.split(';');
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i].trim();
+      if (part.startsWith(prefix)) {
+        const raw = part.slice(prefix.length);
+        try {
+          return decodeURIComponent(raw);
+        } catch (_e) {
+          return raw;
+        }
+      }
     }
+    return null;
   }
+
+  function _getCsrfToken() {
+    return _readCookie('aw_csrf') || _csrfTokenMemory;
+  }
+
+  function _setCsrfToken(token) {
+    _csrfTokenMemory = (typeof token === 'string' && token.trim()) ? token.trim() : null;
+  }
+
+  function _clearCsrfToken() {
+    _csrfTokenMemory = null;
+  }
+
+  function hasCsrfCookie() {
+    return Boolean(_getCsrfToken());
+  }
+
+  function _scrubLegacyTokenStorage() {
+    try { sessionStorage.removeItem('animewall_token'); } catch (_e) { /* ignore */ }
+    try { localStorage.removeItem('animewall_token'); } catch (_e) { /* ignore */ }
+  }
+
+  _scrubLegacyTokenStorage();
 
   // ========================================================================
   // Core request wrapper
@@ -231,17 +267,19 @@ const AnimeWallAPI = (function () {
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
     }
-    if (auth) {
-      const token = _getToken();
-      if (token) {
-        headers['Authorization'] = `Bearer ${token}`;
+    const upperMethod = String(method || 'GET').toUpperCase();
+    const isUnsafeMethod = upperMethod !== 'GET' && upperMethod !== 'HEAD' && upperMethod !== 'OPTIONS';
+    if (isUnsafeMethod) {
+      const csrfToken = _getCsrfToken();
+      if (csrfToken) {
+        headers['X-CSRF-Token'] = csrfToken;
       }
     }
 
-    // Build fetch options with timeout safety
+    // Build fetch options with timeout safety and cookie credentials
     const timeoutMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : 15000;
     const controller = (timeoutMs > 0 && typeof AbortController !== 'undefined') ? new AbortController() : null;
-    const fetchOpts = { method, headers };
+    const fetchOpts = { method: upperMethod, headers, credentials: 'include' };
     if (body !== undefined) {
       fetchOpts.body = JSON.stringify(body);
     }
@@ -297,12 +335,21 @@ const AnimeWallAPI = (function () {
       errPayload.request_id || null
     );
 
-    // Handle 401 — session expired / invalid token
-    if (response.status === 401) {
+    // Handle 401 — attempt single transparent cookie refresh on auth calls before expiring
+    const isAuthLifecyclePath = path === '/auth/login' || path === '/auth/register' || path === '/auth/refresh';
+    if (response.status === 401 && options.auth && !isAuthLifecyclePath && !options._retriedRefresh) {
       try {
-        sessionStorage.removeItem('animewall_token');
-        sessionStorage.removeItem('animewall_user');
-      } catch (_e) { /* ignore */ }
+        await auth.refresh();
+        return await request(method, path, Object.assign({}, options, { _retriedRefresh: true }));
+      } catch (_refreshErr) {
+        // Fall through to session expiration cleanup below
+      }
+    }
+
+    if (response.status === 401) {
+      _clearCsrfToken();
+      _scrubLegacyTokenStorage();
+      try { sessionStorage.removeItem('animewall_user'); } catch (_e) { /* ignore */ }
       window.dispatchEvent(new CustomEvent('animewall:session-expired', { detail: { code: apiErr.code, message: apiErr.message } }));
     }
 
@@ -397,25 +444,52 @@ const AnimeWallAPI = (function () {
     /**
      * POST /auth/register
      * Body: { username, email, password }
-     * Response: { data: { access_token, token_type, expires_in, user } }
+     * Sets HttpOnly cookies aw_access, aw_refresh and readable aw_csrf.
      */
     register: async function ({ username, email, password }) {
       const res = await request('POST', '/auth/register', {
         body: { username, email, password },
       });
+      if (res && res.data && res.data.csrf_token) {
+        _setCsrfToken(res.data.csrf_token);
+      }
       return res.data;
     },
 
     /**
      * POST /auth/login
      * Body: { email, password }
-     * Response: { data: { access_token, token_type, expires_in, user } }
+     * Sets HttpOnly cookies aw_access, aw_refresh and readable aw_csrf.
      */
     login: async function ({ email, password }) {
       const res = await request('POST', '/auth/login', {
         body: { email, password },
       });
+      if (res && res.data && res.data.csrf_token) {
+        _setCsrfToken(res.data.csrf_token);
+      }
       return res.data;
+    },
+
+    /**
+     * POST /auth/refresh → rotates refresh session and updates CSRF token.
+     */
+    refresh: async function () {
+      if (_refreshPromise) {
+        return await _refreshPromise;
+      }
+      _refreshPromise = (async function () {
+        try {
+          const res = await request('POST', '/auth/refresh', { _retriedRefresh: true });
+          if (res && res.data && res.data.csrf_token) {
+            _setCsrfToken(res.data.csrf_token);
+          }
+          return res.data;
+        } finally {
+          _refreshPromise = null;
+        }
+      })();
+      return await _refreshPromise;
     },
 
     /** GET /auth/me → { data: AuthUser } */
@@ -426,8 +500,12 @@ const AnimeWallAPI = (function () {
 
     /** POST /auth/logout → { data: { logged_out: true } } */
     logout: async function () {
-      const res = await request('POST', '/auth/logout', { auth: true });
-      return res.data;
+      try {
+        const res = await request('POST', '/auth/logout', { auth: true });
+        return res.data;
+      } finally {
+        _clearCsrfToken();
+      }
     },
   };
 
@@ -478,6 +556,7 @@ const AnimeWallAPI = (function () {
     resolveApiConfig,
     normalizeApiBaseUrl,
     buildRequestUrl,
+    hasCsrfCookie,
     request,
     categories,
     wallpapers,

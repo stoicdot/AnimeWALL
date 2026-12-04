@@ -387,7 +387,7 @@
             <p class="newsletter-desc">
               Get beautiful wallpaper discoveries delivered to your inbox every Sunday morning. No spam, only pristine anime artistry.
             </p>
-            <form class="newsletter-form" id="newsletter-form" onsubmit="event.preventDefault(); window.AnimeApp.handleNewsletter(this);">
+            <form class="newsletter-form" id="newsletter-form">
               <input 
                 type="email" 
                 class="newsletter-input" 
@@ -542,7 +542,7 @@
           <p class="empty-desc">
             We couldn't find any artwork matching your current filters. Try relaxing your search criteria or resetting filters to see our full collection.
           </p>
-          <button class="btn-primary" onclick="window.AnimeApp.clearFilters();">
+          <button class="btn-primary" id="explore-empty-reset-btn" type="button">
             <span>Reset All Filters</span>
           </button>
         </div>
@@ -661,7 +661,7 @@
             </p>
           </div>
           <div class="favorites-actions-group" id="favorites-actions-group">
-            <button type="button" class="btn-secondary" id="fav-download-all-btn" style="display:none;" onclick="window.AnimeApp.downloadAllFavorites();">
+            <button type="button" class="btn-secondary" id="fav-download-all-btn" style="display:none;">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px;">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                 <polyline points="7 10 12 15 17 10"></polyline>
@@ -669,7 +669,7 @@
               </svg>
               <span>Download All</span>
             </button>
-            <button type="button" class="btn-secondary" id="fav-clear-all-btn" style="display:none;" onclick="window.AnimeApp.clearAllFavorites();">
+            <button type="button" class="btn-secondary" id="fav-clear-all-btn" style="display:none;">
               <span>Clear Saved</span>
             </button>
           </div>
@@ -1044,7 +1044,7 @@
       <!-- Modal Navigation Bar -->
       <div class="modal-header-bar">
         <div class="modal-breadcrumb">
-          <a href="#explore" onclick="window.AnimeApp.closeModal();">Gallery</a>
+          <a href="#explore" id="modal-breadcrumb-gallery">Gallery</a>
           <span class="sep">/</span>
           <span id="modal-breadcrumb-category">Category</span>
           <span class="sep">/</span>
@@ -1130,7 +1130,7 @@
                 <select id="modal-download-res-select" class="res-picker-select" aria-label="Select Download Resolution">
                   <!-- Populated dynamically from wallpaper assets -->
                 </select>
-                <button class="download-main-btn" id="modal-download-btn" onclick="window.AnimeApp.triggerWallpaperDownload();">
+                <button class="download-main-btn" id="modal-download-btn" type="button">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:18px;height:18px;">
                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                     <polyline points="7 10 12 15 17 10"></polyline>
@@ -1141,14 +1141,14 @@
               </div>
 
               <div class="secondary-actions-row">
-                <button class="btn-secondary-action" id="modal-fav-toggle-btn" onclick="window.AnimeApp.toggleModalFavorite();">
+                <button class="btn-secondary-action" id="modal-fav-toggle-btn" type="button">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px;">
                     <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path>
                   </svg>
                   <span id="modal-fav-text">Save to Favorites</span>
                 </button>
 
-                <button class="btn-secondary-action" id="modal-share-btn" onclick="window.AnimeApp.copyWallpaperLink();">
+                <button class="btn-secondary-action" id="modal-share-btn" type="button">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px;">
                     <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
                     <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>

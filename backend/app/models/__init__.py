@@ -6,6 +6,7 @@ from app.models.collection import Collection, CollectionWallpaper
 from app.models.favorite import Favorite
 from app.models.download import WallpaperDownload
 from app.models.newsletter import NewsletterSubscriber
+from app.models.session import UserSession
 from app.models.user import User
 from app.models.wallpaper import Wallpaper
 from app.models.wallpaper_asset import WallpaperAsset
@@ -14,6 +15,7 @@ from app.models.wallpaper_rights import WallpaperRights
 __all__ = [
     "Base",
     "User",
+    "UserSession",
     "Category",
     "Collection",
     "CollectionWallpaper",

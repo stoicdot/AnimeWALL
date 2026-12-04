@@ -19,7 +19,8 @@ _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]*
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*")
 _CONN_URL_RE = re.compile(r"(?i)\b(postgres(?:ql)?(?:\+[a-z0-9_]+)?|rediss?)://[^\s\"'<>]+")
 _KV_SECRET_RE = re.compile(
-    r"(?i)\b(password|passwd|pwd|pgpassword|token|access_token|refresh_token|secret|jwt_secret_key|"
+    r"(?i)\b(password|passwd|pwd|pgpassword|token|access_token|refresh_token|csrf_token|"
+    r"x-csrf-token|aw_access|aw_refresh|aw_csrf|otp|totp|recovery_code|secret|jwt_secret_key|"
     r"service_role_key|supabase_service_role_key|x-api-key|api_key|apikey)\s*([=:])\s*([^\s,;\"']+)"
 )
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")

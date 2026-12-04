@@ -281,7 +281,7 @@
       showToast(AnimeWallAPI.getConfigError(), 'error');
     }
 
-    if (typeof AnimeWallAuth !== 'undefined' && AnimeWallAuth.getToken()) {
+    if (typeof AnimeWallAuth !== 'undefined' && typeof AnimeWallAuth.hasSessionHint === 'function' && AnimeWallAuth.hasSessionHint()) {
       updateNavAuthState();
       AppState.sessionValidationPromise = AnimeWallAuth.validateSession()
         .then(function (valid) {
@@ -3973,6 +3973,49 @@
     }
 
     DOM.clearAllFiltersBtn.addEventListener('click', clearFilters);
+
+    const exploreEmptyResetBtn = document.getElementById('explore-empty-reset-btn');
+    if (exploreEmptyResetBtn) {
+      exploreEmptyResetBtn.addEventListener('click', clearFilters);
+    }
+
+    const newsletterForm = document.getElementById('newsletter-form');
+    if (newsletterForm) {
+      newsletterForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        handleNewsletter(newsletterForm);
+      });
+    }
+
+    const favDownloadAllBtn = document.getElementById('fav-download-all-btn');
+    if (favDownloadAllBtn) {
+      favDownloadAllBtn.addEventListener('click', downloadAllFavorites);
+    }
+
+    const favClearAllBtn = document.getElementById('fav-clear-all-btn');
+    if (favClearAllBtn) {
+      favClearAllBtn.addEventListener('click', clearAllFavorites);
+    }
+
+    const modalBreadcrumbGallery = document.getElementById('modal-breadcrumb-gallery');
+    if (modalBreadcrumbGallery) {
+      modalBreadcrumbGallery.addEventListener('click', () => closeModal());
+    }
+
+    const modalDownloadBtn = document.getElementById('modal-download-btn');
+    if (modalDownloadBtn) {
+      modalDownloadBtn.addEventListener('click', triggerWallpaperDownload);
+    }
+
+    const modalFavToggleBtn = document.getElementById('modal-fav-toggle-btn');
+    if (modalFavToggleBtn) {
+      modalFavToggleBtn.addEventListener('click', toggleModalFavorite);
+    }
+
+    const modalShareBtn = document.getElementById('modal-share-btn');
+    if (modalShareBtn) {
+      modalShareBtn.addEventListener('click', copyWallpaperLink);
+    }
 
     if (DOM.favLoginSyncBtn) {
       DOM.favLoginSyncBtn.addEventListener('click', function () {

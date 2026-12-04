@@ -53,12 +53,12 @@ class AuthUser(BaseModel):
 
 
 class AuthTokenData(BaseModel):
-    """Access token and authenticated user information."""
+    """Cookie session metadata and authenticated user information (no raw tokens returned)."""
 
-    access_token: str
-    token_type: Literal["bearer"] = "bearer"
+    token_type: Literal["cookie"] = "cookie"
     expires_in: int
     user: AuthUser
+    csrf_token: str | None = None
 
 
 class AuthResponse(BaseModel):

@@ -78,6 +78,18 @@ class Settings(BaseSettings):
         ge=1,
         le=60,
     )
+    jwt_refresh_token_expire_days: int = Field(
+        default=7,
+        ge=1,
+        le=90,
+    )
+    auth_access_cookie_name: str = "aw_access"
+    auth_refresh_cookie_name: str = "aw_refresh"
+    auth_csrf_cookie_name: str = "aw_csrf"
+    cookie_secure: bool | None = None
+    cookie_samesite_access: Literal["lax", "strict", "none"] = "lax"
+    cookie_samesite_refresh: Literal["lax", "strict", "none"] = "strict"
+    cookie_domain: str | None = None
     # Supabase Storage
     supabase_url: str | None = None
     supabase_service_role_key: SecretStr | None = None
@@ -150,6 +162,9 @@ class Settings(BaseSettings):
     rate_limit_register_ip_limit: int = Field(default=5, ge=1)
     rate_limit_register_ip_window_seconds: int = Field(default=3600, ge=1)
 
+    rate_limit_refresh_ip_limit: int = Field(default=30, ge=1)
+    rate_limit_refresh_ip_window_seconds: int = Field(default=300, ge=1)
+
     rate_limit_submission_user_limit: int = Field(default=5, ge=1)
     rate_limit_submission_user_window_seconds: int = Field(default=3600, ge=1)
     rate_limit_submission_ip_limit: int = Field(default=10, ge=1)
@@ -170,6 +185,13 @@ class Settings(BaseSettings):
     def is_production_like(self) -> bool:
         """Return True for production and staging deployments."""
         return self.app_env in {"production", "staging"}
+
+    @property
+    def effective_cookie_secure(self) -> bool:
+        """Require Secure cookies in production/staging; default false on local HTTP dev."""
+        if self.is_production_like:
+            return True
+        return bool(self.cookie_secure)
 
     @property
     def effective_log_format(self) -> Literal["json", "text"]:
@@ -263,6 +285,8 @@ class Settings(BaseSettings):
             raise ValueError("RATE_LIMIT_REDIS_URL is mandatory in production and staging.")
         if self.https_enabled and self.hsts_max_age_seconds <= 0:
             raise ValueError("HSTS_MAX_AGE_SECONDS must be positive when HTTPS_ENABLED is true.")
+        if self.cookie_secure is False:
+            raise ValueError("COOKIE_SECURE cannot be false in production or staging.")
 
         validate_supabase_settings(
             self.supabase_url,

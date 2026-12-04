@@ -7,7 +7,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -20,6 +20,7 @@ from app.models.category import Category
 from app.models.collection import Collection, CollectionWallpaper
 from app.models.download import WallpaperDownload
 from app.models.newsletter import NewsletterSubscriber
+from app.models.session import UserSession
 from app.models.user import User
 from app.models.wallpaper import Wallpaper
 from app.models.wallpaper_asset import WallpaperAsset
@@ -452,6 +453,11 @@ async def update_admin_user(
             changed_privileges = True
     if changed_privileges:
         user.token_version += 1
+        await session.execute(
+            update(UserSession)
+            .where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
+            .values(revoked_at=datetime.now(timezone.utc), revocation_reason="privilege_or_status_changed")
+        )
     await session.commit()
     return MessageResponse(data={"user_id": str(user_id), "role": user.role, "is_active": user.is_active, "sessions_invalidated": changed_privileges})
 
