@@ -126,5 +126,11 @@ class User(Base, TimestampMixin):
         cascade="all, delete-orphan",
     )
 
+    permission_overrides: Mapped[list["UserPermissionOverride"]] = relationship(
+        foreign_keys="UserPermissionOverride.user_id",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+
     def __repr__(self) -> str:
         return f"<User username={self.username!r}>"

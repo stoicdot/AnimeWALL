@@ -15,7 +15,14 @@ from sqlalchemy.orm import selectinload
 from app.core.exceptions import APIError
 from app.core.monitoring import capture_operational_error
 from app.database import get_db
-from app.dependencies import get_current_admin, get_current_owner, require_step_up_mfa
+from app.dependencies import (
+    get_current_admin,
+    get_current_owner,
+    get_current_staff,
+    require_permission,
+    require_step_up_mfa,
+)
+from app.models.audit_log import AdminAuditLog
 from app.models.category import Category
 from app.models.collection import Collection, CollectionWallpaper
 from app.models.download import WallpaperDownload
@@ -38,7 +45,14 @@ from app.services.serializers import wallpaper_to_read
 from app.services.image_validation import ImageValidationError, make_sanitized_variants
 from app.services.storage import StorageError, delete_image, download_image_bytes, upload_image
 from app.core.config import settings
-from app.services.rbac import UserRole, apply_user_security_change
+from app.services.permissions import (
+    get_effective_permissions_for_user,
+    load_user_permission_overrides,
+    resolve_effective_permissions,
+    serialize_permission_catalog,
+    split_permission_overrides,
+)
+from app.services.rbac import UserRole, apply_user_security_change, update_sub_admin_permissions
 from app.services.wallpapers import create_wallpaper
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
@@ -110,6 +124,12 @@ class AdminUserListResponse(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class SubAdminPermissionUpdateRequest(BaseModel):
+    allow: list[str] = Field(default_factory=list, max_length=64)
+    deny: list[str] = Field(default_factory=list, max_length=64)
+    reason: str | None = Field(default=None, max_length=500)
 
 
 async def _get_wallpaper_for_admin(session: AsyncSession, public_id: str, *, rights: bool = False) -> Wallpaper:
@@ -420,11 +440,75 @@ async def _ensure_public_previews_from_original(wallpaper: Wallpaper) -> list[tu
     return newly_uploaded
 
 
+@router.get("/permissions/registry", response_model=MessageResponse, summary="Inspect RBAC permission registry and effective caller permissions")
+async def read_permission_registry(
+    request: Request,
+    session: AsyncSession = Depends(get_db),
+    staff: User = Depends(get_current_staff),
+) -> MessageResponse:
+    effective = getattr(request.state, "effective_permissions", None)
+    if effective is None:
+        effective = await get_effective_permissions_for_user(session, staff)
+    return MessageResponse(
+        data={
+            "role": staff.role,
+            "dashboard_scope": staff.role,
+            "effective_permissions": sorted(effective),
+            "registry": serialize_permission_catalog(),
+        }
+    )
+
+
+@router.get("/audit-logs", response_model=MessageResponse, summary="List persistent RBAC, MFA, and security audit logs")
+async def list_audit_logs(
+    action: str | None = Query(default=None, max_length=64),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    session: AsyncSession = Depends(get_db),
+    _: User = Depends(require_permission("audit:logs.read")),
+) -> MessageResponse:
+    filters = []
+    if action:
+        filters.append(AdminAuditLog.action == action.strip())
+    total = await session.scalar(select(func.count(AdminAuditLog.id)).where(*filters)) or 0
+    rows = (
+        await session.scalars(
+            select(AdminAuditLog)
+            .where(*filters)
+            .order_by(AdminAuditLog.created_at.desc())
+            .limit(page_size)
+            .offset((page - 1) * page_size)
+        )
+    ).all()
+    return MessageResponse(
+        data={
+            "items": [
+                {
+                    "id": str(row.id),
+                    "actor_user_id": str(row.actor_user_id) if row.actor_user_id else None,
+                    "actor_role": row.actor_role,
+                    "target_user_id": str(row.target_user_id) if row.target_user_id else None,
+                    "action": row.action,
+                    "request_id": row.request_id,
+                    "before_state": row.before_state,
+                    "after_state": row.after_state,
+                    "reason": row.reason,
+                    "created_at": row.created_at.isoformat() if row.created_at else None,
+                }
+                for row in rows
+            ],
+            "total": int(total),
+            "page": page,
+            "page_size": page_size,
+        }
+    )
+
+
 @router.get("/users", response_model=AdminUserListResponse, summary="Search and list user accounts")
 async def list_admin_users(
     search: str | None = Query(default=None, max_length=120),
     page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100),
-    session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin),
+    session: AsyncSession = Depends(get_db), _: User = Depends(require_permission("users:read")),
 ) -> AdminUserListResponse:
     filters = []
     if search:
@@ -438,13 +522,74 @@ async def list_admin_users(
     )
 
 
+@router.get("/users/{user_id}/permissions", response_model=MessageResponse, summary="Inspect granular RBAC permissions for a user account")
+async def get_user_permissions(
+    user_id: UUID,
+    session: AsyncSession = Depends(get_db),
+    _: User = Depends(require_permission("sub_admins:permissions.manage")),
+) -> MessageResponse:
+    target = await session.get(User, user_id)
+    if target is None:
+        raise APIError(404, "USER_NOT_FOUND", "The requested user does not exist.")
+    overrides = await load_user_permission_overrides(session, target)
+    allow, deny = split_permission_overrides(overrides)
+    effective = sorted(resolve_effective_permissions(target.role, overrides))
+    return MessageResponse(
+        data={
+            "user_id": str(target.id),
+            "role": target.role,
+            "allow": allow,
+            "deny": deny,
+            "effective_permissions": effective,
+            "registry": serialize_permission_catalog(),
+        }
+    )
+
+
+@router.put("/users/{user_id}/permissions", response_model=MessageResponse, summary="Owner-only Sub-admin permission grant and denial management")
+async def put_sub_admin_permissions(
+    request: Request,
+    user_id: UUID,
+    payload: SubAdminPermissionUpdateRequest,
+    session: AsyncSession = Depends(get_db),
+    actor: User = Depends(require_permission("sub_admins:permissions.manage")),
+    _: User = Depends(require_step_up_mfa),
+) -> MessageResponse:
+    target = await session.get(User, user_id)
+    if target is None:
+        raise APIError(404, "USER_NOT_FOUND", "The requested user does not exist.")
+    allow, deny, effective, audit_entry = await update_sub_admin_permissions(
+        session,
+        actor=actor,
+        target=target,
+        allow=payload.allow,
+        deny=payload.deny,
+        reason=payload.reason,
+        request_id=request.headers.get("X-Request-Id"),
+    )
+    if audit_entry is not None:
+        await session.commit()
+    return MessageResponse(
+        data={
+            "user_id": str(target.id),
+            "role": target.role,
+            "allow": allow,
+            "deny": deny,
+            "effective_permissions": effective,
+            "sessions_invalidated": audit_entry is not None,
+            "token_version": int(target.token_version),
+            "audit_log_id": str(audit_entry.id) if audit_entry is not None else None,
+        }
+    )
+
+
 @router.patch("/users/{user_id}", response_model=MessageResponse, summary="Change a user role or activation state")
 async def update_admin_user(
     request: Request,
     user_id: UUID,
     payload: AdminUserPatch,
     session: AsyncSession = Depends(get_db),
-    actor: User = Depends(get_current_admin),
+    actor: User = Depends(require_permission("users:status.manage")),
     _: User = Depends(require_step_up_mfa),
 ) -> MessageResponse:
     user = await session.get(User, user_id)
@@ -453,11 +598,13 @@ async def update_admin_user(
     updates = payload.model_dump(exclude_unset=True)
     reason = updates.pop("reason", None)
     request_id = request.headers.get("X-Request-Id")
+    actor_permissions = getattr(request.state, "effective_permissions", None)
     changed_privileges, audit_entry = await apply_user_security_change(
         session,
         actor=actor,
         target=user,
         updates=updates,
+        actor_permissions=actor_permissions,
         request_id=request_id,
         reason=reason,
     )
@@ -480,7 +627,7 @@ async def admin_reset_user_mfa(
     user_id: UUID,
     payload: MfaResetRequest,
     session: AsyncSession = Depends(get_db),
-    owner: User = Depends(get_current_owner),
+    owner: User = Depends(require_permission("mfa:reset")),
     _: User = Depends(require_step_up_mfa),
 ) -> MessageResponse:
     target = await session.get(User, user_id)
@@ -508,7 +655,7 @@ async def admin_reset_user_mfa(
 
 
 @router.get("/dashboard", response_model=MessageResponse, summary="Get live admin dashboard metrics")
-async def dashboard(session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+async def dashboard(session: AsyncSession = Depends(get_db), _: User = Depends(require_permission("dashboard:metrics.read"))) -> MessageResponse:
     total_users = await session.scalar(select(func.count(User.id))) or 0
     total_wallpapers = await session.scalar(select(func.count(Wallpaper.id)).where(Wallpaper.is_active.is_(True), Wallpaper.deleted_at.is_(None))) or 0
     total_downloads = await session.scalar(select(func.count(WallpaperDownload.id))) or 0
@@ -525,7 +672,7 @@ async def dashboard(session: AsyncSession = Depends(get_db), _: User = Depends(g
 async def list_submissions(
     submission_status: str = Query(default="pending", pattern=r"^(pending|approved|rejected|all)$"),
     page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100),
-    session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin),
+    session: AsyncSession = Depends(get_db), _: User = Depends(require_permission("submissions:read")),
 ) -> SubmissionListResponse:
     filters = [Wallpaper.deleted_at.is_(None)]
     if submission_status != "all":
@@ -544,7 +691,7 @@ async def list_submissions(
 @router.patch("/submissions/{public_id}", response_model=MessageResponse, summary="Approve or reject a wallpaper submission")
 async def moderate_submission(
     public_id: str, payload: ModerationRequest,
-    session: AsyncSession = Depends(get_db), admin: User = Depends(get_current_admin),
+    session: AsyncSession = Depends(get_db), admin: User = Depends(require_permission("submissions:moderate")),
 ) -> MessageResponse:
     wallpaper = await _get_wallpaper_for_admin(session, public_id, rights=True)
     if wallpaper.submission_status != "pending":
@@ -615,7 +762,7 @@ async def moderate_submission(
 
 @router.post("/wallpapers", response_model=MessageResponse, status_code=201, summary="Create a curated wallpaper record")
 async def create_admin_wallpaper(
-    payload: AdminWallpaperCreate, session: AsyncSession = Depends(get_db), admin: User = Depends(get_current_admin),
+    payload: AdminWallpaperCreate, session: AsyncSession = Depends(get_db), admin: User = Depends(require_permission("wallpapers:create")),
 ) -> MessageResponse:
     wallpaper_payload = WallpaperCreate.model_validate(payload.model_dump(exclude={"assets"}))
     wallpaper = await create_wallpaper(session, payload=wallpaper_payload, current_user=admin)
@@ -632,7 +779,7 @@ async def create_admin_wallpaper(
 @router.patch("/wallpapers/{public_id}", response_model=MessageResponse, summary="Update wallpaper metadata or publication state")
 async def patch_admin_wallpaper(
     public_id: str, payload: WallpaperPatch,
-    session: AsyncSession = Depends(get_db), admin: User = Depends(get_current_admin),
+    session: AsyncSession = Depends(get_db), admin: User = Depends(require_permission("wallpapers:edit")),
 ) -> MessageResponse:
     wallpaper = await _get_wallpaper_for_admin(session, public_id, rights=True)
     changes = payload.model_dump(exclude_unset=True)
@@ -679,7 +826,7 @@ async def patch_admin_wallpaper(
 
 
 @router.delete("/wallpapers/{public_id}", response_model=MessageResponse, summary="Soft-delete a wallpaper")
-async def delete_admin_wallpaper(public_id: str, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+async def delete_admin_wallpaper(public_id: str, session: AsyncSession = Depends(get_db), _: User = Depends(require_permission("wallpapers:delete"))) -> MessageResponse:
     wallpaper = await _get_wallpaper_for_admin(session, public_id)
     wallpaper.is_active = False
     wallpaper.is_featured = False
@@ -690,7 +837,7 @@ async def delete_admin_wallpaper(public_id: str, session: AsyncSession = Depends
 
 
 @router.post("/wallpapers/{public_id}/cleanup-storage", response_model=MessageResponse, summary="Retry storage cleanup for a soft-deleted or revoked wallpaper")
-async def cleanup_deleted_wallpaper_storage(public_id: str, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+async def cleanup_deleted_wallpaper_storage(public_id: str, session: AsyncSession = Depends(get_db), _: User = Depends(require_permission("wallpapers:storage.cleanup"))) -> MessageResponse:
     wallpaper = await session.scalar(
         select(Wallpaper)
         .options(selectinload(Wallpaper.assets))
@@ -723,7 +870,7 @@ async def cleanup_deleted_wallpaper_storage(public_id: str, session: AsyncSessio
 
 
 @router.post("/wallpapers/{public_id}/rights", response_model=MessageResponse, status_code=201, summary="Attach a rights record for admin review")
-async def add_rights_record(public_id: str, payload: RightsRecordCreate, session: AsyncSession = Depends(get_db), admin: User = Depends(get_current_admin)) -> MessageResponse:
+async def add_rights_record(public_id: str, payload: RightsRecordCreate, session: AsyncSession = Depends(get_db), admin: User = Depends(require_permission("rights:manage"))) -> MessageResponse:
     wallpaper = await _get_wallpaper_for_admin(session, public_id)
     record = WallpaperRights(
         wallpaper_id=wallpaper.id, rights_type=payload.rights_type,
@@ -746,7 +893,7 @@ async def add_rights_record(public_id: str, payload: RightsRecordCreate, session
 
 
 @router.get("/wallpapers/{public_id}/rights", response_model=MessageResponse, summary="Inspect rights and licensing records for a wallpaper")
-async def list_wallpaper_rights(public_id: str, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+async def list_wallpaper_rights(public_id: str, session: AsyncSession = Depends(get_db), _: User = Depends(require_permission("wallpapers:rights.read"))) -> MessageResponse:
     wallpaper = await _get_wallpaper_for_admin(session, public_id, rights=True)
     records = []
     for record in wallpaper.rights_records:
@@ -772,7 +919,7 @@ async def list_wallpaper_rights(public_id: str, session: AsyncSession = Depends(
 
 
 @router.patch("/rights/{rights_id}/review", response_model=MessageResponse, summary="Review a rights record")
-async def review_rights_record(rights_id: UUID, payload: RightsReviewRequest, session: AsyncSession = Depends(get_db), admin: User = Depends(get_current_admin)) -> MessageResponse:
+async def review_rights_record(rights_id: UUID, payload: RightsReviewRequest, session: AsyncSession = Depends(get_db), admin: User = Depends(require_permission("rights:manage"))) -> MessageResponse:
     record = await session.get(WallpaperRights, rights_id)
     if record is None:
         raise APIError(404, "RIGHTS_RECORD_NOT_FOUND", "The requested rights record does not exist.")
@@ -819,7 +966,7 @@ async def review_rights_record(rights_id: UUID, payload: RightsReviewRequest, se
 
 
 @router.post("/rights/cleanup-expired", response_model=MessageResponse, summary="Deactivate expired wallpapers and remove their public previews")
-async def cleanup_expired_rights_wallpapers(session: AsyncSession = Depends(get_db), admin: User = Depends(get_current_admin)) -> MessageResponse:
+async def cleanup_expired_rights_wallpapers(session: AsyncSession = Depends(get_db), admin: User = Depends(require_permission("rights:manage"))) -> MessageResponse:
     stmt = (
         select(Wallpaper)
         .options(selectinload(Wallpaper.assets), selectinload(Wallpaper.rights_records))
@@ -855,7 +1002,7 @@ async def cleanup_expired_rights_wallpapers(session: AsyncSession = Depends(get_
 
 
 @router.post("/categories", response_model=MessageResponse, status_code=201)
-async def create_category(payload: CategoryCreate, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+async def create_category(payload: CategoryCreate, session: AsyncSession = Depends(get_db), _: User = Depends(require_permission("categories:manage"))) -> MessageResponse:
     category = Category(**payload.model_dump())
     session.add(category)
     try:
@@ -867,7 +1014,7 @@ async def create_category(payload: CategoryCreate, session: AsyncSession = Depen
 
 
 @router.patch("/categories/{slug}", response_model=MessageResponse)
-async def patch_category(slug: str, payload: CategoryPatch, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+async def patch_category(slug: str, payload: CategoryPatch, session: AsyncSession = Depends(get_db), _: User = Depends(require_permission("categories:manage"))) -> MessageResponse:
     category = await session.scalar(select(Category).where(Category.slug == slug))
     if category is None:
         raise APIError(404, "CATEGORY_NOT_FOUND", "The requested category does not exist.")
@@ -879,7 +1026,7 @@ async def patch_category(slug: str, payload: CategoryPatch, session: AsyncSessio
 
 
 @router.delete("/categories/{slug}", response_model=MessageResponse)
-async def deactivate_category(slug: str, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+async def deactivate_category(slug: str, session: AsyncSession = Depends(get_db), _: User = Depends(require_permission("categories:manage"))) -> MessageResponse:
     category = await session.scalar(select(Category).where(Category.slug == slug))
     if category is None:
         raise APIError(404, "CATEGORY_NOT_FOUND", "The requested category does not exist.")
@@ -889,7 +1036,7 @@ async def deactivate_category(slug: str, session: AsyncSession = Depends(get_db)
 
 
 @router.post("/collections", response_model=MessageResponse, status_code=201)
-async def create_collection(payload: CollectionCreate, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+async def create_collection(payload: CollectionCreate, session: AsyncSession = Depends(get_db), _: User = Depends(require_permission("collections:manage"))) -> MessageResponse:
     collection = Collection(**payload.model_dump())
     session.add(collection)
     try:
@@ -901,7 +1048,7 @@ async def create_collection(payload: CollectionCreate, session: AsyncSession = D
 
 
 @router.patch("/collections/{slug}", response_model=MessageResponse)
-async def patch_collection(slug: str, payload: CollectionPatch, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+async def patch_collection(slug: str, payload: CollectionPatch, session: AsyncSession = Depends(get_db), _: User = Depends(require_permission("collections:manage"))) -> MessageResponse:
     collection = await session.scalar(select(Collection).where(Collection.slug == slug))
     if collection is None:
         raise APIError(404, "COLLECTION_NOT_FOUND", "The requested collection does not exist.")
@@ -912,7 +1059,7 @@ async def patch_collection(slug: str, payload: CollectionPatch, session: AsyncSe
 
 
 @router.delete("/collections/{slug}", response_model=MessageResponse)
-async def deactivate_collection(slug: str, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+async def deactivate_collection(slug: str, session: AsyncSession = Depends(get_db), _: User = Depends(require_permission("collections:manage"))) -> MessageResponse:
     collection = await session.scalar(select(Collection).where(Collection.slug == slug))
     if collection is None:
         raise APIError(404, "COLLECTION_NOT_FOUND", "The requested collection does not exist.")
@@ -922,7 +1069,7 @@ async def deactivate_collection(slug: str, session: AsyncSession = Depends(get_d
 
 
 @router.post("/collections/{slug}/wallpapers", response_model=MessageResponse, status_code=201)
-async def add_collection_wallpaper(slug: str, payload: CollectionWallpaperInput, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+async def add_collection_wallpaper(slug: str, payload: CollectionWallpaperInput, session: AsyncSession = Depends(get_db), _: User = Depends(require_permission("collections:manage"))) -> MessageResponse:
     collection = await session.scalar(select(Collection).where(Collection.slug == slug))
     wallpaper = await session.scalar(select(Wallpaper).where(
         Wallpaper.public_id == payload.wallpaper_public_id, *public_wallpaper_rights_filters(),
@@ -940,7 +1087,7 @@ async def add_collection_wallpaper(slug: str, payload: CollectionWallpaperInput,
 
 
 @router.delete("/collections/{slug}/wallpapers/{public_id}", response_model=MessageResponse)
-async def remove_collection_wallpaper(slug: str, public_id: str, session: AsyncSession = Depends(get_db), _: User = Depends(get_current_admin)) -> MessageResponse:
+async def remove_collection_wallpaper(slug: str, public_id: str, session: AsyncSession = Depends(get_db), _: User = Depends(require_permission("collections:manage"))) -> MessageResponse:
     stmt = select(CollectionWallpaper).join(Collection).join(Wallpaper).where(Collection.slug == slug, Wallpaper.public_id == public_id)
     link = await session.scalar(stmt)
     if link is None:

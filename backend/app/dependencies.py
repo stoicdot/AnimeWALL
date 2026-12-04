@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import inspect
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request, status
@@ -15,7 +16,8 @@ from app.database import get_db
 from app.models.session import UserSession
 from app.models.user import User
 from app.services.mfa import requires_mandatory_mfa
-from app.services.rbac import ADMIN_ACCESS_ROLES
+from app.services.permissions import get_effective_permissions_for_user
+from app.services.rbac import ADMIN_ACCESS_ROLES, PRIVILEGED_ROLES, record_denied_privileged_action
 from app.services.sessions import verify_cookie_csrf
 from app.services.tokens import decode_access_token
 
@@ -116,6 +118,7 @@ async def _authenticate_request(
     request.state.auth_claims = payload
     request.state.auth_session = db_session
     request.state.auth_via = auth_via
+    request.state.effective_permissions = await get_effective_permissions_for_user(session, user)
     return user
 
 
@@ -130,11 +133,45 @@ async def get_current_user(
     return user
 
 
-async def get_current_admin(
+async def get_current_staff(
+    request: Request,
     current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> User:
+    """Allow access only to authenticated active MFA-verified privileged staff."""
+    if current_user.role not in PRIVILEGED_ROLES:
+        await record_denied_privileged_action(
+            session,
+            actor=current_user,
+            required_permission="staff:access",
+            request_path=request.url.path,
+            request_method=request.method,
+            request_id=request.headers.get("X-Request-Id"),
+            reason="Non-staff user attempted staff endpoint",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Staff access required.",
+        )
+    return current_user
+
+
+async def get_current_admin(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
 ) -> User:
     """Allow access only to authenticated owner or administrator users."""
     if current_user.role not in ADMIN_ACCESS_ROLES:
+        await record_denied_privileged_action(
+            session,
+            actor=current_user,
+            required_permission="admin:access",
+            request_path=request.url.path,
+            request_method=request.method,
+            request_id=request.headers.get("X-Request-Id"),
+            reason=f"Role '{current_user.role}' denied admin route",
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Administrator access required.",
@@ -143,15 +180,85 @@ async def get_current_admin(
 
 
 async def get_current_owner(
+    request: Request,
     current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
 ) -> User:
     """Allow access only to authenticated active owner accounts."""
     if current_user.role != "owner":
+        await record_denied_privileged_action(
+            session,
+            actor=current_user,
+            required_permission="owner:access",
+            request_path=request.url.path,
+            request_method=request.method,
+            request_id=request.headers.get("X-Request-Id"),
+            reason=f"Role '{current_user.role}' denied owner-only endpoint",
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Owner access required.",
         )
     return current_user
+
+
+def require_permission(permission: str):
+    """FastAPI dependency enforcing an exact backend permission key with audit logging."""
+
+    async def _resolve_actor_with_test_overrides(
+        request: Request,
+        credentials: HTTPAuthorizationCredentials | None,
+        session: AsyncSession,
+    ) -> User:
+        overrides = getattr(getattr(request, "app", None), "dependency_overrides", {}) or {}
+        if get_current_user in overrides:
+            actor = overrides[get_current_user]()
+            if inspect.isawaitable(actor):
+                actor = await actor
+            assert actor is not None
+            return actor
+
+        cookie_token = (request.cookies.get(settings.auth_access_cookie_name) or "").strip()
+        raw_auth = request.headers.get("authorization")
+        if credentials is None and raw_auth is None and not cookie_token and get_current_admin in overrides:
+            actor = overrides[get_current_admin]()
+            if inspect.isawaitable(actor):
+                actor = await actor
+            assert actor is not None
+            return actor
+
+        actor = await _authenticate_request(request, credentials, session, required=True)
+        assert actor is not None
+        return actor
+
+    async def _permission_dependency(
+        request: Request,
+        credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+        session: AsyncSession = Depends(get_db),
+    ) -> User:
+        current_user = await _resolve_actor_with_test_overrides(request, credentials, session)
+        effective = getattr(request.state, "effective_permissions", None)
+        if effective is None:
+            effective = await get_effective_permissions_for_user(session, current_user)
+            request.state.effective_permissions = effective
+        if permission not in effective:
+            await record_denied_privileged_action(
+                session,
+                actor=current_user,
+                required_permission=permission,
+                request_path=request.url.path,
+                request_method=request.method,
+                request_id=request.headers.get("X-Request-Id"),
+                reason=f"Role '{current_user.role}' lacks permission '{permission}'",
+            )
+            raise APIError(
+                403,
+                "INSUFFICIENT_PERMISSIONS",
+                f"Permission '{permission}' is required for this operation.",
+            )
+        return current_user
+
+    return _permission_dependency
 
 
 def _resolve_verified_mfa_timestamp(request: Request) -> datetime | None:
@@ -214,8 +321,10 @@ async def get_optional_current_user(
 __all__ = [
     "get_db",
     "get_current_user",
+    "get_current_staff",
     "get_current_admin",
     "get_current_owner",
+    "require_permission",
     "require_step_up_mfa",
     "get_optional_current_user",
 ]

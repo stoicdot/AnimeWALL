@@ -40,6 +40,7 @@ from app.services.mfa import (
     reset_user_mfa,
     verify_totp_for_user,
 )
+from app.services.permissions import get_effective_permissions_for_user
 from app.services.rate_limit import (
     enforce_login_rate_limit,
     enforce_mfa_rate_limit,
@@ -64,6 +65,20 @@ from app.services.tokens import (
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+
+
+async def _build_auth_user(session: AsyncSession, user: User) -> AuthUser:
+    effective = await get_effective_permissions_for_user(session, user)
+    role_val = str(getattr(user, "role", "user"))
+    return AuthUser(
+        id=user.id,
+        username=user.username,
+        email=user.email,
+        role=role_val,  # type: ignore[arg-type]
+        mfa_enabled=bool(getattr(user, "mfa_enabled", False)),
+        dashboard_scope=role_val,  # type: ignore[arg-type]
+        permissions=sorted(effective),
+    )
 
 
 async def _resolve_user_from_mfa_challenge(
@@ -132,11 +147,12 @@ async def register(
         password=payload.password.get_secret_value(),
     )
     _, csrf_token = await issue_auth_session(session, user, response, request=request)
+    auth_user = await _build_auth_user(session, user)
     return AuthResponse(
         data=AuthTokenData(
             token_type="cookie",
             expires_in=settings.jwt_access_token_expire_minutes * 60,
-            user=AuthUser.model_validate(user),
+            user=auth_user,
             csrf_token=csrf_token,
         )
     )
@@ -165,11 +181,12 @@ async def login(
             token_version=user.token_version,
             purpose=purpose,
         )
+        auth_user = await _build_auth_user(session, user)
         return AuthResponse(
             data=AuthTokenData(
                 token_type="mfa_required",
                 expires_in=settings.mfa_challenge_expire_seconds,
-                user=AuthUser.model_validate(user),
+                user=auth_user,
                 mfa_required=True,
                 mfa_status=mfa_status,
                 challenge_token=challenge_token,
@@ -177,11 +194,12 @@ async def login(
         )
 
     _, csrf_token = await issue_auth_session(session, user, response, request=request)
+    auth_user = await _build_auth_user(session, user)
     return AuthResponse(
         data=AuthTokenData(
             token_type="cookie",
             expires_in=settings.jwt_access_token_expire_minutes * 60,
-            user=AuthUser.model_validate(user),
+            user=auth_user,
             csrf_token=csrf_token,
         )
     )
@@ -310,11 +328,12 @@ async def verify_mfa_enrollment(
         mfa_verified_at=now,
         now=now,
     )
+    auth_user = await _build_auth_user(session, target)
     return AuthResponse(
         data=AuthTokenData(
             token_type="cookie",
             expires_in=settings.jwt_access_token_expire_minutes * 60,
-            user=AuthUser.model_validate(target),
+            user=auth_user,
             csrf_token=csrf_token,
             mfa_verified=True,
             recovery_codes=recovery_codes,
@@ -407,11 +426,12 @@ async def verify_mfa_login(
             csrf_token = None
         await session.commit()
 
+    auth_user = await _build_auth_user(session, target)
     return AuthResponse(
         data=AuthTokenData(
             token_type="cookie",
             expires_in=settings.jwt_access_token_expire_minutes * 60,
-            user=AuthUser.model_validate(target),
+            user=auth_user,
             csrf_token=csrf_token,
             mfa_verified=True,
         )
@@ -515,11 +535,12 @@ async def regenerate_recovery_codes(
         mfa_verified_at=now,
         now=now,
     )
+    auth_user = await _build_auth_user(session, current_user)
     return AuthResponse(
         data=AuthTokenData(
             token_type="cookie",
             expires_in=settings.jwt_access_token_expire_minutes * 60,
-            user=AuthUser.model_validate(current_user),
+            user=auth_user,
             csrf_token=csrf_token,
             mfa_verified=True,
             recovery_codes=recovery_codes,
@@ -565,19 +586,23 @@ async def refresh_session(
 ) -> AuthResponse:
     await enforce_refresh_rate_limit(request)
     user, csrf_token = await rotate_refresh_session(session, request, response)
+    auth_user = await _build_auth_user(session, user)
     return AuthResponse(
         data=AuthTokenData(
             token_type="cookie",
             expires_in=settings.jwt_access_token_expire_minutes * 60,
-            user=AuthUser.model_validate(user),
+            user=auth_user,
             csrf_token=csrf_token,
         )
     )
 
 
 @router.get("/me", response_model=AuthUserResponse, summary="Get the authenticated user")
-async def read_current_user(current_user: User = Depends(get_current_user)) -> AuthUserResponse:
-    return AuthUserResponse(data=AuthUser.model_validate(current_user, from_attributes=True))
+async def read_current_user(
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> AuthUserResponse:
+    return AuthUserResponse(data=await _build_auth_user(session, current_user))
 
 
 @router.post("/logout", status_code=status.HTTP_200_OK, summary="Invalidate the current session")

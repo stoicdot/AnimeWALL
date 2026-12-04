@@ -144,6 +144,7 @@ def _make_user(*, username: str, role: str = "user", is_active: bool = True, mfa
         token_version=0,
         is_active=is_active,
         mfa_enabled=resolved_mfa,
+        created_at=datetime.now(timezone.utc),
     )
 
 
@@ -305,8 +306,10 @@ async def test_admin_cannot_assign_privileged_roles_or_modify_owner_but_can_togg
         assert res_deact.status_code == 200
         assert standard_user.is_active is False
         assert standard_user.token_version == 1
-        assert len(db.audit_logs) == 1
-        assert db.audit_logs[0].action == "user.deactivated"
+        deact_logs = [log for log in db.audit_logs if log.action == "user.deactivated"]
+        denied_logs = [log for log in db.audit_logs if log.action == "rbac.access_denied"]
+        assert len(deact_logs) == 1
+        assert len(denied_logs) == 6
 
 
 @pytest.mark.asyncio
@@ -326,11 +329,17 @@ async def test_unauthorized_requests_sub_admin_support_and_self_promotion_reject
             await client.patch(f"/api/admin/users/{user.id}", json={"role": "admin"})
         ).status_code == 401
 
-        # user, support, and sub_admin cannot list or manage roles -> 403
-        for low_priv in (user, support, sub_admin):
+        # user and ungranted sub_admin cannot list users (403); support has scoped read-only users:read (200)
+        for no_list_actor in (user, sub_admin):
             assert (
-                await client.get("/api/admin/users", headers=_bearer_headers(low_priv))
+                await client.get("/api/admin/users", headers=_bearer_headers(no_list_actor))
             ).status_code == 403
+        assert (
+            await client.get("/api/admin/users", headers=_bearer_headers(support))
+        ).status_code == 200
+
+        # user, support, and sub_admin cannot modify or manage roles -> 403
+        for low_priv in (user, support, sub_admin):
             assert (
                 await client.patch(
                     f"/api/admin/users/{low_priv.id}",
@@ -367,7 +376,8 @@ async def test_unauthorized_requests_sub_admin_support_and_self_promotion_reject
             )
         assert exc_sup.value.status_code == 403
 
-    assert db.audit_logs == []
+    assert [log for log in db.audit_logs if log.action != "rbac.access_denied"] == []
+    assert len(db.audit_logs) == 11
 
 
 @pytest.mark.asyncio

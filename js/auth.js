@@ -42,12 +42,18 @@ const AnimeWallAuth = (function () {
 
   function _sanitizePublicUser(user) {
     if (!user || typeof user !== 'object') return null;
+    const rawPerms = Array.isArray(user.permissions) ? user.permissions : [];
+    const cleanPerms = Array.from(new Set(
+      rawPerms.filter(function (p) { return typeof p === 'string' && p.trim(); })
+    )).sort();
     return {
       id: user.id,
       username: user.username,
       email: user.email,
       role: user.role,
       mfa_enabled: Boolean(user.mfa_enabled),
+      dashboard_scope: user.dashboard_scope || user.role || 'user',
+      permissions: cleanPerms,
     };
   }
 
@@ -192,6 +198,84 @@ const AnimeWallAuth = (function () {
   function isStaffUser(user) {
     const target = user || _user;
     return Boolean(target && typeof target.role === 'string' && STAFF_ROLES.has(target.role));
+  }
+
+  /**
+   * UX-only effective permissions list returned by backend (/auth/login, /auth/me, /auth/mfa/*).
+   * Backend APIs remain strictly authoritative on every request.
+   */
+  function getPermissions(user) {
+    const target = user || _user;
+    if (!target || !Array.isArray(target.permissions)) return [];
+    return target.permissions.slice();
+  }
+
+  function hasPermission(permission, user) {
+    if (!permission) return false;
+    return getPermissions(user).includes(permission);
+  }
+
+  function hasAnyPermission(permissions, user) {
+    if (!Array.isArray(permissions) || permissions.length === 0) return false;
+    const granted = new Set(getPermissions(user));
+    return permissions.some(function (perm) { return granted.has(perm); });
+  }
+
+  function getDashboardScope(user) {
+    const target = user || _user;
+    if (!target) return null;
+    return target.dashboard_scope || target.role || 'user';
+  }
+
+  /**
+   * Permission-aware navigation model groundwork for all five dashboard scopes:
+   * owner, admin, sub_admin, support, user. (UX-only; never an authorization boundary.)
+   */
+  function getDashboardNavModel(user) {
+    const target = user || _user;
+    if (!target) {
+      return { scope: null, workspaceLabel: null, items: [] };
+    }
+    const scope = getDashboardScope(target);
+    const scopeLabels = {
+      owner: 'Owner Dashboard',
+      admin: 'Admin Dashboard',
+      sub_admin: 'Sub-Admin Dashboard',
+      support: 'Support Dashboard',
+      user: 'User Dashboard',
+    };
+    if (scope === 'user') {
+      return {
+        scope: 'user',
+        workspaceLabel: scopeLabels.user,
+        items: [
+          { id: 'saved-favorites', label: 'Saved Wallpapers', hash: '#favorites', permission: null },
+        ],
+      };
+    }
+
+    const candidates = [
+      { id: 'overview', label: 'Metrics Overview', hash: '#workspace-overview', permission: 'dashboard:metrics.read' },
+      { id: 'submissions-queue', label: 'Submission Queue', hash: '#workspace-submissions', permission: 'submissions:read' },
+      { id: 'submissions-moderate', label: 'Moderate Submissions', hash: '#workspace-moderate', permission: 'submissions:moderate' },
+      { id: 'rights-review', label: 'Rights & Licensing', hash: '#workspace-rights', permission: 'rights:manage' },
+      { id: 'rights-inspect', label: 'Rights Inspection', hash: '#workspace-rights-read', permission: 'wallpapers:rights.read' },
+      { id: 'catalog-ops', label: 'Catalog Operations', hash: '#workspace-catalog', permission: 'wallpapers:edit' },
+      { id: 'user-lookup', label: 'User Lookup', hash: '#workspace-users', permission: 'users:read' },
+      { id: 'role-governance', label: 'Role & Sub-Admin Governance', hash: '#workspace-governance', permission: 'sub_admins:permissions.manage' },
+      { id: 'audit-logs', label: 'Security Audit Logs', hash: '#workspace-audit-logs', permission: 'audit:logs.read' },
+    ];
+
+    const granted = new Set(getPermissions(target));
+    const items = candidates.filter(function (item) {
+      return item.permission && granted.has(item.permission);
+    });
+
+    return {
+      scope: scope,
+      workspaceLabel: scopeLabels[scope] || 'Staff Dashboard',
+      items: items,
+    };
   }
 
   async function logout() {
@@ -340,6 +424,11 @@ const AnimeWallAuth = (function () {
     stepUpMfa: stepUpMfa,
     regenerateRecoveryCodes: regenerateRecoveryCodes,
     isStaffUser: isStaffUser,
+    getPermissions: getPermissions,
+    hasPermission: hasPermission,
+    hasAnyPermission: hasAnyPermission,
+    getDashboardScope: getDashboardScope,
+    getDashboardNavModel: getDashboardNavModel,
     validateSession: validateSession,
     retryValidation: retryValidation,
     getValidationStatus: getValidationStatus,

@@ -611,9 +611,47 @@ const AnimeWallAPI = (function () {
 
   // --- Admin (existing endpoints; step-up handled cleanly via callers) -------
   const admin = {
+    /** GET /admin/permissions/registry → effective permissions + allowlist */
+    getPermissionRegistry: async function () {
+      const res = await request('GET', '/admin/permissions/registry', { auth: true });
+      return res.data;
+    },
+
+    /** GET /admin/dashboard → dashboard metrics */
+    dashboard: async function () {
+      const res = await request('GET', '/admin/dashboard', { auth: true });
+      return res.data;
+    },
+
+    /** GET /admin/submissions → submission queue */
+    listSubmissions: async function (params = {}) {
+      return await request('GET', '/admin/submissions', { params, auth: true });
+    },
+
+    /** GET /admin/audit-logs → paginated persistent audit log records */
+    listAuditLogs: async function (params = {}) {
+      const res = await request('GET', '/admin/audit-logs', { params, auth: true });
+      return res.data;
+    },
+
     /** GET /admin/users → AdminUserListResponse */
     listUsers: async function (params = {}) {
       return await request('GET', '/admin/users', { params, auth: true });
+    },
+
+    /** GET /admin/users/{userId}/permissions → Owner inspection of role & allow/deny overrides */
+    getUserPermissions: async function (userId) {
+      const res = await request('GET', `/admin/users/${encodeURIComponent(userId)}/permissions`, { auth: true });
+      return res.data;
+    },
+
+    /** PUT /admin/users/{userId}/permissions → Owner grant/deny update (step-up MFA required) */
+    updateUserPermissions: async function (userId, payload) {
+      const res = await request('PUT', `/admin/users/${encodeURIComponent(userId)}/permissions`, {
+        body: payload,
+        auth: true,
+      });
+      return res.data;
     },
 
     /** PATCH /admin/users/{userId} → MessageResponse (may require step-up MFA) */
@@ -634,9 +672,9 @@ const AnimeWallAPI = (function () {
       return res.data;
     },
 
-    /** PATCH /admin/rights/{rightsId} → MessageResponse (requires step-up MFA) */
+    /** PATCH /admin/rights/{rightsId}/review → MessageResponse */
     reviewRights: async function (rightsId, payload) {
-      const res = await request('PATCH', `/admin/rights/${encodeURIComponent(rightsId)}`, {
+      const res = await request('PATCH', `/admin/rights/${encodeURIComponent(rightsId)}/review`, {
         body: payload,
         auth: true,
       });

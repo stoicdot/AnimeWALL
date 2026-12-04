@@ -10,7 +10,9 @@ from pydantic import (
     Field,
     SecretStr,
     field_validator,
+    model_validator,
 )
+from app.services.permissions import resolve_effective_permissions
 
 
 class RegisterRequest(BaseModel):
@@ -51,11 +53,21 @@ class AuthUser(BaseModel):
     email: EmailStr
     role: Literal["user", "support", "sub_admin", "admin", "owner"]
     mfa_enabled: bool = False
+    dashboard_scope: Literal["user", "support", "sub_admin", "admin", "owner"] | None = None
+    permissions: list[str] = Field(default_factory=list)
 
     @field_validator("mfa_enabled", mode="before")
     @classmethod
     def _coerce_mfa_enabled(cls, value: bool | None) -> bool:
         return bool(value) if value is not None else False
+
+    @model_validator(mode="after")
+    def _populate_scope_and_defaults(self) -> "AuthUser":
+        if self.dashboard_scope is None:
+            self.dashboard_scope = self.role
+        if not self.permissions and self.role != "sub_admin":
+            self.permissions = sorted(resolve_effective_permissions(self.role))
+        return self
 
 
 class AuthTokenData(BaseModel):

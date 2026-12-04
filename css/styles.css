@@ -3020,6 +3020,53 @@ a {
   white-space: nowrap;
 }
 
+.user-dropdown-role-badge {
+  display: inline-block;
+  align-self: flex-start;
+  margin-top: 0.25rem;
+  padding: 0.12rem 0.45rem;
+  font-size: 0.65rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border-radius: var(--radius-full);
+  background-color: var(--accent-red-subtle);
+  color: var(--accent-red);
+  border: 1px solid var(--accent-red-border);
+}
+
+.user-dropdown-workspace-nav {
+  display: flex;
+  flex-direction: column;
+  padding: 0.35rem 0;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.user-dropdown-nav-heading {
+  padding: 0.25rem 1.25rem 0.2rem;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.user-dropdown-nav-item {
+  width: 100%;
+  text-align: left;
+  padding: 0.48rem 1.25rem;
+  font-size: 0.8125rem;
+  color: var(--text-primary);
+  background: none;
+  border: none;
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.user-dropdown-nav-item:hover {
+  background-color: var(--bg-secondary);
+}
+
 .user-dropdown-divider {
   height: 1px;
   background-color: var(--border-color);

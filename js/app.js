@@ -188,6 +188,8 @@
     userDropdownAvatar: document.getElementById('user-dropdown-avatar'),
     userDropdownName: document.getElementById('user-dropdown-name'),
     userDropdownEmail: document.getElementById('user-dropdown-email'),
+    userDropdownRoleBadge: document.getElementById('user-dropdown-role-badge'),
+    userDropdownWorkspaceNav: document.getElementById('user-dropdown-workspace-nav'),
     userDropdownFavorites: document.getElementById('user-dropdown-favorites'),
     userDropdownSecurity: document.getElementById('user-dropdown-security'),
     userDropdownLogout: document.getElementById('user-dropdown-logout'),
@@ -4916,6 +4918,53 @@
     if (DOM.userDropdownEmail) {
       DOM.userDropdownEmail.textContent = user.email || '';
     }
+    if (DOM.userDropdownRoleBadge) {
+      const isStaff = typeof AnimeWallAuth.isStaffUser === 'function' && AnimeWallAuth.isStaffUser(user);
+      if (isStaff) {
+        DOM.userDropdownRoleBadge.textContent = _formatRoleLabel(user.role);
+        DOM.userDropdownRoleBadge.style.display = '';
+      } else {
+        DOM.userDropdownRoleBadge.textContent = '';
+        DOM.userDropdownRoleBadge.style.display = 'none';
+      }
+    }
+    if (DOM.userDropdownWorkspaceNav && typeof AnimeWallAuth.getDashboardNavModel === 'function') {
+      const navModel = AnimeWallAuth.getDashboardNavModel(user);
+      DOM.userDropdownWorkspaceNav.textContent = '';
+      if (navModel && navModel.scope && navModel.scope !== 'user') {
+        const heading = document.createElement('div');
+        heading.className = 'user-dropdown-nav-heading';
+        heading.textContent = navModel.workspaceLabel || 'Workspace';
+        DOM.userDropdownWorkspaceNav.appendChild(heading);
+
+        if (navModel.items.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'user-dropdown-nav-heading';
+          empty.style.textTransform = 'none';
+          empty.textContent = 'No delegated permissions yet';
+          DOM.userDropdownWorkspaceNav.appendChild(empty);
+        } else {
+          navModel.items.forEach(function (item) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'user-dropdown-nav-item';
+            btn.setAttribute('data-workspace-item', item.id);
+            btn.textContent = item.label;
+            btn.addEventListener('click', function () {
+              closeUserDropdown();
+              window.dispatchEvent(new CustomEvent('animewall:workspace-navigate', {
+                detail: { scope: navModel.scope, item: item },
+              }));
+              showToast(navModel.workspaceLabel + ': ' + item.label, 'info');
+            });
+            DOM.userDropdownWorkspaceNav.appendChild(btn);
+          });
+        }
+        DOM.userDropdownWorkspaceNav.style.display = '';
+      } else {
+        DOM.userDropdownWorkspaceNav.style.display = 'none';
+      }
+    }
     if (DOM.userDropdownSecurity) {
       const showSecurity = (typeof AnimeWallAuth.isStaffUser === 'function' && AnimeWallAuth.isStaffUser(user)) || Boolean(user.mfa_enabled);
       DOM.userDropdownSecurity.style.display = showSecurity ? '' : 'none';
@@ -5218,6 +5267,11 @@
     withStepUpMfa: withStepUpMfa,
     requestStepUpMfa: requestStepUpMfa,
     openSecurityModal: openSecurityModal,
+    getDashboardNavModel: function () {
+      return (typeof AnimeWallAuth !== 'undefined' && typeof AnimeWallAuth.getDashboardNavModel === 'function')
+        ? AnimeWallAuth.getDashboardNavModel()
+        : { scope: null, workspaceLabel: null, items: [] };
+    },
     showToast: showToast
   };
 

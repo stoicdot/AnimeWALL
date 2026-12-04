@@ -8,6 +8,7 @@ from app.models.favorite import Favorite
 from app.models.download import WallpaperDownload
 from app.models.mfa import UserMfaRecoveryCode
 from app.models.newsletter import NewsletterSubscriber
+from app.models.rbac import UserPermissionOverride
 from app.models.session import UserSession
 from app.models.user import User
 from app.models.wallpaper import Wallpaper
@@ -25,6 +26,7 @@ __all__ = [
     "Favorite",
     "WallpaperDownload",
     "UserMfaRecoveryCode",
+    "UserPermissionOverride",
     "NewsletterSubscriber",
     "Wallpaper",
     "WallpaperAsset",
