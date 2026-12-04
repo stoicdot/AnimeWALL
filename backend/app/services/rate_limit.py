@@ -557,6 +557,32 @@ async def enforce_refresh_rate_limit(request: Request) -> None:
     )
 
 
+async def enforce_mfa_rate_limit(request: Request, user_id: UUID | None) -> None:
+    """Apply per-IP and per-user rate limits to MFA verification, enrollment, and recovery attempts."""
+    limiter = get_rate_limiter()
+    client_ip = resolve_client_ip(request, limiter._settings.trusted_proxy_hosts)
+    rules: list[RateLimitRule] = [
+        RateLimitRule(
+            scope="auth_mfa",
+            key_kind="ip",
+            identifier=client_ip,
+            limit=limiter._settings.rate_limit_mfa_ip_limit,
+            window_seconds=limiter._settings.rate_limit_mfa_ip_window_seconds,
+        )
+    ]
+    if user_id is not None:
+        rules.append(
+            RateLimitRule(
+                scope="auth_mfa",
+                key_kind="user",
+                identifier=str(user_id),
+                limit=limiter._settings.rate_limit_mfa_user_limit,
+                window_seconds=limiter._settings.rate_limit_mfa_user_window_seconds,
+            )
+        )
+    await limiter.enforce(tuple(rules))
+
+
 async def enforce_submission_rate_limit(request: Request, user_id: UUID) -> None:
     """Apply per-user and aggregate per-IP limits to wallpaper submissions."""
     limiter = get_rate_limiter()

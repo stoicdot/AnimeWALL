@@ -163,7 +163,7 @@ def test_production_cookie_secure_cannot_be_disabled():
 
 @pytest.mark.asyncio
 async def test_login_issues_hardened_httponly_samesite_and_prod_secure_cookies():
-    user = _make_user(role="admin")
+    user = _make_user(role="user")
     db = _InMemoryAuthDB(user)
     prod_settings = Settings(
         database_url="postgresql+asyncpg://test_user:test_pass@127.0.0.1:5432/test_db",

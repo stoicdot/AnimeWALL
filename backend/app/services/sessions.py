@@ -18,6 +18,7 @@ from app.core.config import Settings, settings
 from app.core.exceptions import APIError
 from app.models.session import UserSession
 from app.models.user import User
+from app.services.mfa import requires_mandatory_mfa
 from app.services.tokens import create_access_token
 
 logger = logging.getLogger("app.security")
@@ -203,12 +204,15 @@ async def issue_auth_session(
     *,
     request: Request | None = None,
     family_id: UUID | None = None,
+    mfa_verified_at: datetime | None = None,
     app_settings: Settings | None = None,
     now: datetime | None = None,
 ) -> tuple[UserSession, str]:
     """Create a DB-backed opaque refresh session and emit cookies; returns (session_row, csrf_token)."""
     active = _resolve_settings(request, app_settings)
     current_time = now or datetime.now(timezone.utc)
+    if (getattr(user, "mfa_enabled", False) or requires_mandatory_mfa(getattr(user, "role", None))) and mfa_verified_at is None:
+        raise APIError(403, "MFA_REQUIRED", "Multi-factor authentication verification is required before creating a session.")
     raw_refresh = secrets.token_urlsafe(48)
     raw_csrf = secrets.token_urlsafe(32)
     refresh_hash = hash_opaque_token(raw_refresh)
@@ -225,6 +229,7 @@ async def issue_auth_session(
         token_version=user.token_version,
         expires_at=current_time + timedelta(days=active.jwt_refresh_token_expire_days),
         last_used_at=current_time,
+        mfa_verified_at=mfa_verified_at,
     )
     session.add(db_session)
     commit = getattr(session, "commit", None)
@@ -238,6 +243,7 @@ async def issue_auth_session(
         token_version=user.token_version,
         session_id=session_id,
         csrf_hash=csrf_hash,
+        mfa_verified_at=mfa_verified_at,
     )
     set_auth_cookies(
         response,
@@ -315,6 +321,10 @@ async def rotate_refresh_session(
         or user is None
         or not user.is_active
         or existing.token_version != user.token_version
+        or (
+            (getattr(user, "mfa_enabled", False) or requires_mandatory_mfa(getattr(user, "role", None)))
+            and (not getattr(user, "mfa_enabled", False) or getattr(existing, "mfa_verified_at", None) is None)
+        )
     ):
         existing.revoked_at = current_time
         existing.revocation_reason = "expired_or_invalid"
@@ -322,6 +332,7 @@ async def rotate_refresh_session(
         clear_auth_cookies(response, app_settings=active)
         raise APIError(401, "SESSION_EXPIRED", "Your session has expired. Please sign in again.")
 
+    preserved_mfa_at = getattr(existing, "mfa_verified_at", None)
     new_session_id = uuid4()
     raw_new_refresh = secrets.token_urlsafe(48)
     raw_new_csrf = secrets.token_urlsafe(32)
@@ -335,6 +346,7 @@ async def rotate_refresh_session(
         token_version=user.token_version,
         expires_at=current_time + timedelta(days=active.jwt_refresh_token_expire_days),
         last_used_at=current_time,
+        mfa_verified_at=preserved_mfa_at,
     )
     existing.replaced_by_session_id = new_session_id
     existing.revoked_at = current_time
@@ -348,6 +360,7 @@ async def rotate_refresh_session(
         token_version=user.token_version,
         session_id=new_session_id,
         csrf_hash=new_csrf_hash,
+        mfa_verified_at=preserved_mfa_at,
     )
     set_auth_cookies(
         response,

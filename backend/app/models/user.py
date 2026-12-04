@@ -1,12 +1,16 @@
 
 """User database model."""
+from datetime import datetime
 from uuid import UUID, uuid4
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
+    DateTime,
     Integer,
     String,
+    Text,
     Uuid,
     text,
 )
@@ -72,6 +76,33 @@ class User(Base, TimestampMixin):
         server_default=text("0"),
         nullable=False,
     )
+
+    mfa_enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=text("false"),
+        nullable=False,
+    )
+
+    mfa_enrolled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    mfa_secret_encrypted: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
+    mfa_pending_secret_encrypted: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
+    mfa_last_verified_timestep: Mapped[int | None] = mapped_column(
+        BigInteger,
+        nullable=True,
+    )
     wallpapers: Mapped[list["Wallpaper"]] = relationship(
         back_populates="creator", foreign_keys="Wallpaper.created_by"
     )
@@ -86,6 +117,11 @@ class User(Base, TimestampMixin):
     )
 
     sessions: Mapped[list["UserSession"]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+
+    recovery_codes: Mapped[list["UserMfaRecoveryCode"]] = relationship(
         back_populates="user",
         cascade="all, delete-orphan",
     )

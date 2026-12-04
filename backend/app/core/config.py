@@ -83,6 +83,11 @@ class Settings(BaseSettings):
         ge=1,
         le=90,
     )
+    mfa_encryption_key: SecretStr | None = None
+    mfa_issuer_name: str = "AnimeWall"
+    mfa_step_up_max_age_seconds: int = Field(default=600, ge=60, le=3600)
+    mfa_challenge_expire_seconds: int = Field(default=300, ge=60, le=900)
+    mfa_recovery_code_count: int = Field(default=10, ge=6, le=16)
     auth_access_cookie_name: str = "aw_access"
     auth_refresh_cookie_name: str = "aw_refresh"
     auth_csrf_cookie_name: str = "aw_csrf"
@@ -164,6 +169,10 @@ class Settings(BaseSettings):
 
     rate_limit_refresh_ip_limit: int = Field(default=30, ge=1)
     rate_limit_refresh_ip_window_seconds: int = Field(default=300, ge=1)
+    rate_limit_mfa_ip_limit: int = Field(default=10, ge=1)
+    rate_limit_mfa_ip_window_seconds: int = Field(default=300, ge=1)
+    rate_limit_mfa_user_limit: int = Field(default=5, ge=1)
+    rate_limit_mfa_user_window_seconds: int = Field(default=300, ge=1)
 
     rate_limit_submission_user_limit: int = Field(default=5, ge=1)
     rate_limit_submission_user_window_seconds: int = Field(default=3600, ge=1)
@@ -251,6 +260,9 @@ class Settings(BaseSettings):
             if len(secret_value) < 32:
                 raise ValueError("JWT_SECRET_KEY must be at least 32 characters long.")
 
+        if self.mfa_encryption_key is not None:
+            validate_mfa_encryption_key_format(self.mfa_encryption_key)
+
         if self.rate_limit_redis_url is not None:
             redis_raw = self.rate_limit_redis_url.get_secret_value().strip()
             if not redis_raw:
@@ -273,6 +285,8 @@ class Settings(BaseSettings):
             raise ValueError("DEBUG must be false in production and staging.")
 
         validate_jwt_secret_for_env(self.jwt_secret_key, app_env=self.app_env)
+        if self.mfa_encryption_key is not None:
+            validate_mfa_encryption_key_for_env(self.mfa_encryption_key, app_env=self.app_env)
         validate_production_cors_origins(self.cors_origins, app_env=self.app_env)
 
         if not self.rate_limit_enabled:
@@ -336,6 +350,34 @@ def validate_jwt_secret_for_env(secret: SecretStr | None, *, app_env: str) -> No
             raise ValueError("JWT_SECRET_KEY cannot use a placeholder or test value in production/staging.")
         if len(set(raw)) < 8:
             raise ValueError("JWT_SECRET_KEY does not have sufficient character diversity for production.")
+
+
+def validate_mfa_encryption_key_format(secret: SecretStr) -> None:
+    """Validate that an explicit MFA_ENCRYPTION_KEY is a valid URL-safe base64 Fernet key."""
+    from cryptography.fernet import Fernet
+
+    raw = secret.get_secret_value().strip()
+    if not raw:
+        raise ValueError("MFA_ENCRYPTION_KEY cannot be blank when configured.")
+    try:
+        Fernet(raw.encode("ascii"))
+    except Exception as exc:
+        raise ValueError("MFA_ENCRYPTION_KEY must be a valid 32-byte URL-safe base64 Fernet key.") from exc
+
+
+def validate_mfa_encryption_key_for_env(secret: SecretStr | None, *, app_env: str) -> None:
+    """Require a dedicated non-placeholder MFA_ENCRYPTION_KEY in production and staging."""
+    if app_env not in {"production", "staging"}:
+        if secret is not None:
+            validate_mfa_encryption_key_format(secret)
+        return
+    if secret is None or not secret.get_secret_value().strip():
+        raise ValueError("MFA_ENCRYPTION_KEY is mandatory in production and staging.")
+    raw = secret.get_secret_value().strip()
+    lowered = raw.lower()
+    if any(marker in lowered for marker in _INSECURE_JWT_PLACEHOLDERS):
+        raise ValueError("MFA_ENCRYPTION_KEY cannot use a placeholder value in production/staging.")
+    validate_mfa_encryption_key_format(secret)
 
 
 def validate_production_cors_origins(origins: list[str], *, app_env: str) -> None:

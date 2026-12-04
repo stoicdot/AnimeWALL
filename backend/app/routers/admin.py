@@ -15,7 +15,7 @@ from sqlalchemy.orm import selectinload
 from app.core.exceptions import APIError
 from app.core.monitoring import capture_operational_error
 from app.database import get_db
-from app.dependencies import get_current_admin
+from app.dependencies import get_current_admin, get_current_owner, require_step_up_mfa
 from app.models.category import Category
 from app.models.collection import Collection, CollectionWallpaper
 from app.models.download import WallpaperDownload
@@ -26,11 +26,13 @@ from app.models.wallpaper_asset import WallpaperAsset
 from app.models.wallpaper_rights import WallpaperRights
 from app.schemas.category import CategoryCreate, CategoryPatch, CategoryRead
 from app.schemas.collection import CollectionCreate, CollectionPatch, CollectionWallpaperInput
+from app.schemas.auth import MfaResetRequest
 from app.schemas.wallpaper import (
     ModerationRequest, RightsRecordCreate, RightsReviewRequest,
     WallpaperCreate, WallpaperPatch, WallpaperRead,
 )
 from app.services.collections import collection_to_read
+from app.services.mfa import reset_user_mfa
 from app.services.rights import evaluate_wallpaper_rights, public_wallpaper_rights_filters
 from app.services.serializers import wallpaper_to_read
 from app.services.image_validation import ImageValidationError, make_sanitized_variants
@@ -443,6 +445,7 @@ async def update_admin_user(
     payload: AdminUserPatch,
     session: AsyncSession = Depends(get_db),
     actor: User = Depends(get_current_admin),
+    _: User = Depends(require_step_up_mfa),
 ) -> MessageResponse:
     user = await session.get(User, user_id)
     if user is None:
@@ -467,6 +470,39 @@ async def update_admin_user(
             "is_active": user.is_active,
             "sessions_invalidated": changed_privileges,
             "audit_log_id": str(audit_entry.id) if audit_entry is not None else None,
+        }
+    )
+
+
+@router.post("/users/{user_id}/mfa/reset", response_model=MessageResponse, summary="Owner-only recovery reset of a user's MFA")
+async def admin_reset_user_mfa(
+    request: Request,
+    user_id: UUID,
+    payload: MfaResetRequest,
+    session: AsyncSession = Depends(get_db),
+    owner: User = Depends(get_current_owner),
+    _: User = Depends(require_step_up_mfa),
+) -> MessageResponse:
+    target = await session.get(User, user_id)
+    if target is None:
+        raise APIError(404, "USER_NOT_FOUND", "The requested user does not exist.")
+    if target.id == owner.id:
+        raise APIError(409, "CANNOT_RESET_OWN_MFA_VIA_API", "Use offline owner recovery CLI or recovery codes for self-recovery.")
+    audit_entry = await reset_user_mfa(
+        session,
+        actor=owner,
+        actor_role=str(owner.role),
+        target=target,
+        reason=payload.reason,
+        request_id=request.headers.get("X-Request-Id"),
+    )
+    await session.commit()
+    return MessageResponse(
+        data={
+            "user_id": str(target.id),
+            "mfa_enabled": target.mfa_enabled,
+            "sessions_invalidated": True,
+            "audit_log_id": str(audit_entry.id),
         }
     )
 

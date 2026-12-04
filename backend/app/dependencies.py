@@ -10,9 +10,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.exceptions import APIError
 from app.database import get_db
 from app.models.session import UserSession
 from app.models.user import User
+from app.services.mfa import requires_mandatory_mfa
 from app.services.rbac import ADMIN_ACCESS_ROLES
 from app.services.sessions import verify_cookie_csrf
 from app.services.tokens import decode_access_token
@@ -66,6 +68,7 @@ async def _authenticate_request(
     if user.token_version != payload["token_version"]:
         raise unauthorized
 
+    db_session: UserSession | None = None
     if auth_via == "cookie":
         sid_raw = payload.get("sid")
         if isinstance(sid_raw, str):
@@ -92,6 +95,23 @@ async def _authenticate_request(
                 expected_csrf_hash=payload.get("csrf_h"),
             )
 
+    if getattr(user, "mfa_enabled", False) or requires_mandatory_mfa(getattr(user, "role", None)):
+        if (
+            not getattr(user, "mfa_enabled", False)
+            or payload.get("mfa") is not True
+            or not isinstance(payload.get("mfa_at"), int)
+            or isinstance(payload.get("mfa_at"), bool)
+            or (auth_via == "cookie" and db_session is not None and getattr(db_session, "mfa_verified_at", None) is None)
+        ):
+            raise APIError(
+                403,
+                "MFA_REQUIRED",
+                "Multi-factor authentication is required for this account.",
+            )
+
+    request.state.auth_claims = payload
+    request.state.auth_session = db_session
+    request.state.auth_via = auth_via
     return user
 
 
@@ -130,6 +150,54 @@ async def get_current_owner(
     return current_user
 
 
+def _resolve_verified_mfa_timestamp(request: Request) -> datetime | None:
+    claims = getattr(request.state, "auth_claims", None)
+    if not isinstance(claims, dict):
+        return None
+    if claims.get("mfa") is not True:
+        return None
+    raw_ts = claims.get("mfa_at")
+    if not isinstance(raw_ts, int) or isinstance(raw_ts, bool):
+        return None
+    jwt_mfa_at = datetime.fromtimestamp(raw_ts, tz=timezone.utc)
+    auth_session = getattr(request.state, "auth_session", None)
+    sess_mfa_at = getattr(auth_session, "mfa_verified_at", None) if auth_session is not None else None
+    if sess_mfa_at is not None:
+        if sess_mfa_at.tzinfo is None:
+            sess_mfa_at = sess_mfa_at.replace(tzinfo=timezone.utc)
+        return min(jwt_mfa_at, sess_mfa_at)
+    return jwt_mfa_at
+
+
+async def require_step_up_mfa(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+) -> User:
+    """Require recent TOTP/recovery verification for sensitive security mutations."""
+    if not getattr(current_user, "mfa_enabled", False):
+        raise APIError(
+            403,
+            "MFA_REQUIRED",
+            "Multi-factor authentication must be enabled for sensitive security actions.",
+        )
+    verified_at = _resolve_verified_mfa_timestamp(request)
+    if verified_at is None:
+        raise APIError(
+            403,
+            "STEP_UP_MFA_REQUIRED",
+            "Recent MFA verification is required for this sensitive security action.",
+        )
+    now = datetime.now(timezone.utc)
+    age_seconds = (now - verified_at).total_seconds()
+    if age_seconds < -30 or age_seconds > settings.mfa_step_up_max_age_seconds:
+        raise APIError(
+            403,
+            "STEP_UP_MFA_REQUIRED",
+            "MFA verification has expired for this sensitive action; re-verify your code.",
+        )
+    return current_user
+
+
 async def get_optional_current_user(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
@@ -144,5 +212,6 @@ __all__ = [
     "get_current_user",
     "get_current_admin",
     "get_current_owner",
+    "require_step_up_mfa",
     "get_optional_current_user",
 ]

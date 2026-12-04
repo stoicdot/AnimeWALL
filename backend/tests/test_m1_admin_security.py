@@ -133,7 +133,8 @@ class _MultiUserSecurityDB:
         return None
 
 
-def _make_user(*, username: str, role: str = "user", is_active: bool = True) -> User:
+def _make_user(*, username: str, role: str = "user", is_active: bool = True, mfa_enabled: bool | None = None) -> User:
+    resolved_mfa = (role != "user") if mfa_enabled is None else mfa_enabled
     return User(
         id=uuid4(),
         username=username,
@@ -142,11 +143,17 @@ def _make_user(*, username: str, role: str = "user", is_active: bool = True) -> 
         role=role,
         token_version=0,
         is_active=is_active,
+        mfa_enabled=resolved_mfa,
     )
 
 
-def _bearer_headers(user: User, *, request_id: str | None = None) -> dict[str, str]:
-    token = create_access_token(subject=user.id, token_version=user.token_version)
+def _bearer_headers(user: User, *, request_id: str | None = None, mfa_verified_at: datetime | None = None) -> dict[str, str]:
+    resolved_mfa_at = mfa_verified_at or (datetime.now(timezone.utc) if getattr(user, "mfa_enabled", False) else None)
+    token = create_access_token(
+        subject=user.id,
+        token_version=user.token_version,
+        mfa_verified_at=resolved_mfa_at,
+    )
     headers = {"Authorization": f"Bearer {token}"}
     if request_id:
         headers["X-Request-Id"] = request_id
@@ -158,6 +165,7 @@ def _seed_cookie_session(db: _MultiUserSecurityDB, user: User) -> tuple[dict[str
     raw_refresh = f"refresh-{uuid4().hex}"
     raw_csrf = f"csrf-{uuid4().hex}"
     csrf_hash = hash_opaque_token(raw_csrf)
+    mfa_ts = datetime.now(timezone.utc) if getattr(user, "mfa_enabled", False) else None
     db.add(
         UserSession(
             id=sid,
@@ -167,6 +175,7 @@ def _seed_cookie_session(db: _MultiUserSecurityDB, user: User) -> tuple[dict[str
             csrf_token_hash=csrf_hash,
             token_version=user.token_version,
             expires_at=datetime.now(timezone.utc) + timedelta(days=7),
+            mfa_verified_at=mfa_ts,
         )
     )
     access_jwt = create_access_token(
@@ -174,6 +183,7 @@ def _seed_cookie_session(db: _MultiUserSecurityDB, user: User) -> tuple[dict[str
         token_version=user.token_version,
         session_id=sid,
         csrf_hash=csrf_hash,
+        mfa_verified_at=mfa_ts,
     )
     cookies = {
         settings.auth_access_cookie_name: access_jwt,

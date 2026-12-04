@@ -6,6 +6,7 @@ from app.models.category import Category
 from app.models.collection import Collection, CollectionWallpaper
 from app.models.favorite import Favorite
 from app.models.download import WallpaperDownload
+from app.models.mfa import UserMfaRecoveryCode
 from app.models.newsletter import NewsletterSubscriber
 from app.models.session import UserSession
 from app.models.user import User
@@ -23,6 +24,7 @@ __all__ = [
     "CollectionWallpaper",
     "Favorite",
     "WallpaperDownload",
+    "UserMfaRecoveryCode",
     "NewsletterSubscriber",
     "Wallpaper",
     "WallpaperAsset",

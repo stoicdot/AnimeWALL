@@ -20,7 +20,8 @@ _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*")
 _CONN_URL_RE = re.compile(r"(?i)\b(postgres(?:ql)?(?:\+[a-z0-9_]+)?|rediss?)://[^\s\"'<>]+")
 _KV_SECRET_RE = re.compile(
     r"(?i)\b(password|passwd|pwd|pgpassword|token|access_token|refresh_token|csrf_token|"
-    r"x-csrf-token|aw_access|aw_refresh|aw_csrf|otp|totp|recovery_code|secret|jwt_secret_key|"
+    r"x-csrf-token|aw_access|aw_refresh|aw_csrf|otp|otp_code|totp|recovery_code|recovery_codes|"
+    r"mfa_secret|mfa_token|challenge_token|otpauth_uri|secret|jwt_secret_key|mfa_encryption_key|"
     r"service_role_key|supabase_service_role_key|x-api-key|api_key|apikey)\s*([=:])\s*([^\s,;\"']+)"
 )
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
@@ -63,6 +64,7 @@ def _configured_secret_values(app_settings: Settings | None = None) -> tuple[str
     secrets: list[str] = []
     for attr in (
         "jwt_secret_key",
+        "mfa_encryption_key",
         "supabase_service_role_key",
         "rate_limit_redis_url",
         "rate_limit_key_salt",
@@ -110,9 +112,20 @@ def sanitize_log_dict(
         "passwd",
         "token",
         "access_token",
+        "refresh_token",
         "jwt",
         "authorization",
         "secret",
+        "mfa_secret",
+        "mfa_token",
+        "challenge_token",
+        "otp",
+        "otp_code",
+        "totp",
+        "otpauth_uri",
+        "recovery_code",
+        "recovery_codes",
+        "mfa_encryption_key",
         "service_role_key",
         "database_url",
         "redis_url",

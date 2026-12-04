@@ -1,6 +1,7 @@
 
 """Tests for authenticated user and admin dependencies."""
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -11,6 +12,7 @@ from httpx import ASGITransport, AsyncClient
 from app.database import get_db
 from app.dependencies import get_current_admin, get_current_user
 from app.models.user import User
+from app.services.rbac import PRIVILEGED_ROLES
 from app.services.tokens import create_access_token
 
 
@@ -53,13 +55,16 @@ def make_user(
     is_active=True,
     token_version=0,
     user_id=None,
+    mfa_enabled=None,
 ):
+    resolved_mfa = (role in PRIVILEGED_ROLES) if mfa_enabled is None else mfa_enabled
     return SimpleNamespace(
         id=user_id or uuid4(),
         username="test_user",
         role=role,
         is_active=is_active,
         token_version=token_version,
+        mfa_enabled=resolved_mfa,
     )
 
 
@@ -67,6 +72,7 @@ def make_token(user):
     return create_access_token(
         subject=user.id,
         token_version=user.token_version,
+        mfa_verified_at=datetime.now(timezone.utc) if getattr(user, "mfa_enabled", False) else None,
     )
 
 
