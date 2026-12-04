@@ -20,7 +20,7 @@ class User(Base, TimestampMixin):
 
     __table_args__ = (
         CheckConstraint(
-            "role IN ('user', 'admin')",
+            "role IN ('user', 'support', 'sub_admin', 'admin', 'owner')",
             name="valid_role",
         ),
         CheckConstraint(

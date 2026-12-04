@@ -5,9 +5,9 @@ import logging
 from uuid import UUID, uuid4
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -20,7 +20,6 @@ from app.models.category import Category
 from app.models.collection import Collection, CollectionWallpaper
 from app.models.download import WallpaperDownload
 from app.models.newsletter import NewsletterSubscriber
-from app.models.session import UserSession
 from app.models.user import User
 from app.models.wallpaper import Wallpaper
 from app.models.wallpaper_asset import WallpaperAsset
@@ -37,6 +36,7 @@ from app.services.serializers import wallpaper_to_read
 from app.services.image_validation import ImageValidationError, make_sanitized_variants
 from app.services.storage import StorageError, delete_image, download_image_bytes, upload_image
 from app.core.config import settings
+from app.services.rbac import UserRole, apply_user_security_change
 from app.services.wallpapers import create_wallpaper
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
@@ -89,8 +89,9 @@ class MessageResponse(BaseModel):
 
 
 class AdminUserPatch(BaseModel):
-    role: Literal["user", "admin"] | None = None
+    role: UserRole | None = None
     is_active: bool | None = None
+    reason: str | None = Field(default=None, max_length=500)
 
 
 class AdminUserRead(BaseModel):
@@ -437,29 +438,37 @@ async def list_admin_users(
 
 @router.patch("/users/{user_id}", response_model=MessageResponse, summary="Change a user role or activation state")
 async def update_admin_user(
-    user_id: UUID, payload: AdminUserPatch,
-    session: AsyncSession = Depends(get_db), admin: User = Depends(get_current_admin),
+    request: Request,
+    user_id: UUID,
+    payload: AdminUserPatch,
+    session: AsyncSession = Depends(get_db),
+    actor: User = Depends(get_current_admin),
 ) -> MessageResponse:
     user = await session.get(User, user_id)
     if user is None:
         raise APIError(404, "USER_NOT_FOUND", "The requested user does not exist.")
     updates = payload.model_dump(exclude_unset=True)
-    if user.id == admin.id and (updates.get("is_active") is False or updates.get("role") == "user"):
-        raise APIError(409, "CANNOT_DEMOTE_SELF", "You cannot deactivate or demote your own admin account.")
-    changed_privileges = False
-    for key, value in updates.items():
-        if value is not None and getattr(user, key) != value:
-            setattr(user, key, value)
-            changed_privileges = True
+    reason = updates.pop("reason", None)
+    request_id = request.headers.get("X-Request-Id")
+    changed_privileges, audit_entry = await apply_user_security_change(
+        session,
+        actor=actor,
+        target=user,
+        updates=updates,
+        request_id=request_id,
+        reason=reason,
+    )
     if changed_privileges:
-        user.token_version += 1
-        await session.execute(
-            update(UserSession)
-            .where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
-            .values(revoked_at=datetime.now(timezone.utc), revocation_reason="privilege_or_status_changed")
-        )
-    await session.commit()
-    return MessageResponse(data={"user_id": str(user_id), "role": user.role, "is_active": user.is_active, "sessions_invalidated": changed_privileges})
+        await session.commit()
+    return MessageResponse(
+        data={
+            "user_id": str(user_id),
+            "role": user.role,
+            "is_active": user.is_active,
+            "sessions_invalidated": changed_privileges,
+            "audit_log_id": str(audit_entry.id) if audit_entry is not None else None,
+        }
+    )
 
 
 @router.get("/dashboard", response_model=MessageResponse, summary="Get live admin dashboard metrics")

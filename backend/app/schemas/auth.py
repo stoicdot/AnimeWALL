@@ -49,7 +49,7 @@ class AuthUser(BaseModel):
     id: UUID
     username: str
     email: EmailStr
-    role: Literal["user", "admin"]
+    role: Literal["user", "support", "sub_admin", "admin", "owner"]
 
 
 class AuthTokenData(BaseModel):

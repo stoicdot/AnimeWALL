@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.database import get_db
 from app.models.session import UserSession
 from app.models.user import User
+from app.services.rbac import ADMIN_ACCESS_ROLES
 from app.services.sessions import verify_cookie_csrf
 from app.services.tokens import decode_access_token
 
@@ -108,11 +109,23 @@ async def get_current_user(
 async def get_current_admin(
     current_user: User = Depends(get_current_user),
 ) -> User:
-    """Allow access only to authenticated admin users."""
-    if current_user.role != "admin":
+    """Allow access only to authenticated owner or administrator users."""
+    if current_user.role not in ADMIN_ACCESS_ROLES:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Administrator access required.",
+        )
+    return current_user
+
+
+async def get_current_owner(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    """Allow access only to authenticated active owner accounts."""
+    if current_user.role != "owner":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Owner access required.",
         )
     return current_user
 
@@ -130,5 +143,6 @@ __all__ = [
     "get_db",
     "get_current_user",
     "get_current_admin",
+    "get_current_owner",
     "get_optional_current_user",
 ]

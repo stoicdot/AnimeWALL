@@ -1,5 +1,6 @@
 """SQLAlchemy model package."""
 
+from app.models.audit_log import AdminAuditLog
 from app.models.base import Base
 from app.models.category import Category
 from app.models.collection import Collection, CollectionWallpaper
@@ -13,6 +14,7 @@ from app.models.wallpaper_asset import WallpaperAsset
 from app.models.wallpaper_rights import WallpaperRights
 
 __all__ = [
+    "AdminAuditLog",
     "Base",
     "User",
     "UserSession",
