@@ -1,6 +1,7 @@
 """Regression tests for P0.2 startup/proxy hardening and P0.3 production security safeguards."""
 from __future__ import annotations
 
+from cryptography.fernet import Fernet
 from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 import pytest
@@ -16,6 +17,7 @@ def _valid_prod_kwargs(**overrides) -> dict:
         "app_env": "production",
         "debug": False,
         "jwt_secret_key": "prod-9xK#m2!pQ7zL@4vN8wR6yT1bC5fH0jD3",
+        "mfa_encryption_key": Fernet.generate_key().decode("ascii"),
         "cors_origins": ["https://animewall.example"],
         "rate_limit_enabled": True,
         "rate_limit_backend": "redis",

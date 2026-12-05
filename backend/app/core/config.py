@@ -285,8 +285,7 @@ class Settings(BaseSettings):
             raise ValueError("DEBUG must be false in production and staging.")
 
         validate_jwt_secret_for_env(self.jwt_secret_key, app_env=self.app_env)
-        if self.mfa_encryption_key is not None:
-            validate_mfa_encryption_key_for_env(self.mfa_encryption_key, app_env=self.app_env)
+        validate_mfa_encryption_key_for_env(self.mfa_encryption_key, app_env=self.app_env)
         validate_production_cors_origins(self.cors_origins, app_env=self.app_env)
 
         if not self.rate_limit_enabled:
@@ -431,6 +430,7 @@ def validate_startup_security(app_settings: Settings) -> None:
     """Run startup security checks before serving HTTP traffic."""
     app_settings.validate_security_posture()
     validate_jwt_secret_for_env(app_settings.jwt_secret_key, app_env=app_settings.app_env)
+    validate_mfa_encryption_key_for_env(app_settings.mfa_encryption_key, app_env=app_settings.app_env)
 
 
 def get_uvicorn_proxy_kwargs(app_settings: Settings) -> dict[str, Any]:

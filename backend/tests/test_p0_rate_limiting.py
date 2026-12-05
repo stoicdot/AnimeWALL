@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
+from cryptography.fernet import Fernet
 from fastapi import Request
 from httpx import ASGITransport, AsyncClient
 from PIL import Image
@@ -39,6 +40,7 @@ def _make_settings(**overrides) -> Settings:
             else "unit-test-only-secret-key-32-chars-minimum-123456789"
         ),
         "app_env": app_env,
+        "mfa_encryption_key": Fernet.generate_key().decode("ascii") if is_prod_like else None,
         "cors_origins": ["https://animewall.example"] if is_prod_like else ["http://localhost"],
         "rate_limit_enabled": True,
         "rate_limit_backend": "redis" if is_prod_like else "memory",
@@ -512,6 +514,7 @@ def test_default_rate_limit_settings_match_production_defaults():
         database_url="postgresql+asyncpg://test_user:test_password@127.0.0.1:5432/test_animewall",
         app_env="production",
         jwt_secret_key="prod-9xK#m2!pQ7zL@4vN8wR6yT1bC5fH0jD3",
+        mfa_encryption_key=Fernet.generate_key().decode("ascii"),
         cors_origins=["https://animewall.example"],
         rate_limit_redis_url="redis://redis.internal:6379/0",
         supabase_url="https://prodproj.supabase.co",

@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
+from cryptography.fernet import Fernet
 from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 import pytest
@@ -23,6 +24,7 @@ def _prod_settings_kwargs(**overrides) -> dict:
         "app_env": "production",
         "debug": False,
         "jwt_secret_key": "prod-9xK#m2!pQ7zL@4vN8wR6yT1bC5fH0jD3",
+        "mfa_encryption_key": Fernet.generate_key().decode("ascii"),
         "supabase_url": "https://prodproj.supabase.co",
         "supabase_service_role_key": "sb-secret-prod-service-role-key-1234567890",
         "cors_origins": ["https://animewall.example"],

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
+from cryptography.fernet import Fernet
 from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 import pytest
@@ -149,6 +150,7 @@ def test_production_cookie_secure_cannot_be_disabled():
             app_env="production",
             debug=False,
             jwt_secret_key="prod-9xK#m2!pQ7zL@4vN8wR6yT1bC5fH0jD3",
+            mfa_encryption_key=Fernet.generate_key().decode("ascii"),
             supabase_url="https://prodproj.supabase.co",
             supabase_service_role_key="sb-secret-prod-service-role-key-1234567890",
             cors_origins=["https://animewall.example"],
@@ -170,6 +172,7 @@ async def test_login_issues_hardened_httponly_samesite_and_prod_secure_cookies()
         app_env="production",
         debug=False,
         jwt_secret_key="prod-9xK#m2!pQ7zL@4vN8wR6yT1bC5fH0jD3",
+        mfa_encryption_key=Fernet.generate_key().decode("ascii"),
         supabase_url="https://prodproj.supabase.co",
         supabase_service_role_key="sb-secret-prod-service-role-key-1234567890",
         cors_origins=["https://animewall.example"],
@@ -398,6 +401,7 @@ def test_cors_preflight_allows_csrf_header_with_credentials():
         app_env="production",
         debug=False,
         jwt_secret_key="prod-9xK#m2!pQ7zL@4vN8wR6yT1bC5fH0jD3",
+        mfa_encryption_key=Fernet.generate_key().decode("ascii"),
         supabase_url="https://prodproj.supabase.co",
         supabase_service_role_key="sb-secret-prod-service-role-key-1234567890",
         cors_origins=["https://animewall.example"],
