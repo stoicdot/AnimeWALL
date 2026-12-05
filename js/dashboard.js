@@ -16,6 +16,7 @@ const AnimeWallDashboard = (function () {
     activeModule: null,
     user: null,
     subStatusFilter: 'pending',
+    selectedSubmissionId: null,
     userSearch: '',
     userPage: 1,
     auditActionFilter: '',
@@ -24,6 +25,43 @@ const AnimeWallDashboard = (function () {
     permControls: {},
     renderSeq: 0,
   };
+
+  function _isSafeUrl(url) {
+    if (!url || typeof url !== 'string') return false;
+    const trimmed = url.trim();
+    return /^https?:\/\//i.test(trimmed) || (trimmed.startsWith('/') && !trimmed.startsWith('//'));
+  }
+
+  function _formatTimestamp(value) {
+    if (!value) return '—';
+    return String(value).slice(0, 19).replace('T', ' ');
+  }
+
+  function _makeInput(type, className, placeholder, value) {
+    const input = _el('input', className || 'dashboard-input');
+    input.type = type || 'text';
+    if (placeholder) input.placeholder = placeholder;
+    if (value !== undefined && value !== null) input.value = String(value);
+    return input;
+  }
+
+  function _makeField(labelText, controlEl) {
+    const wrap = _el('div', 'dashboard-form-field');
+    const lbl = _el('label', 'dashboard-field-label', labelText);
+    wrap.appendChild(lbl);
+    wrap.appendChild(controlEl);
+    return wrap;
+  }
+
+  function _makeCheckbox(labelText, checked) {
+    const lbl = _el('label', 'dashboard-checkbox-label');
+    const cb = _el('input');
+    cb.type = 'checkbox';
+    cb.checked = !!checked;
+    lbl.appendChild(cb);
+    lbl.appendChild(_el('span', '', labelText));
+    return { wrapper: lbl, input: cb };
+  }
 
   function _el(tag, className, text) {
     const node = document.createElement(tag);
@@ -615,6 +653,355 @@ const AnimeWallDashboard = (function () {
   // ------------------------------------------------------------------------
   // Module 3: Submissions & Rights Moderation
   // ------------------------------------------------------------------------
+  function _renderExpiryBadge(summary) {
+    if (!summary || !summary.expiry_status || summary.expiry_status === 'no_expiry') {
+      return _el('span', 'dashboard-badge', 'No Expiry');
+    }
+    if (summary.expiry_status === 'expired') {
+      return _el('span', 'dashboard-badge is-accent', 'Expired');
+    }
+    if (summary.expiry_status === 'expiring_soon') {
+      return _el('span', 'dashboard-badge is-warn', 'Expiring Soon');
+    }
+    return _el('span', 'dashboard-badge is-ok', 'Active Rights');
+  }
+
+  function _buildSubmissionModerationBox(detail, canModerate) {
+    const wp = detail.wallpaper || {};
+    const status = detail.submission_status;
+    if (!canModerate || (status !== 'pending' && status !== 'info_requested')) {
+      return null;
+    }
+
+    const modBox = _el('div', 'dashboard-rights-drawer');
+    modBox.appendChild(_el('div', 'dashboard-subpanel-title', 'Submission Moderation Decision'));
+    const noteInput = _el('textarea', 'dashboard-input dashboard-textarea');
+    noteInput.placeholder = 'Reviewer notes or reason (required for Reject / Request More Info)...';
+    modBox.appendChild(_makeField('Moderator Note / Reason', noteInput));
+
+    const btnRow = _el('div', 'dashboard-actions-cell');
+    btnRow.style.marginTop = '0.5rem';
+
+    [
+      { action: 'approve', label: 'Approve & Publish', cls: 'dashboard-mini-btn is-primary' },
+      { action: 'request_info', label: 'Request More Info', cls: 'dashboard-mini-btn' },
+      { action: 'reject', label: 'Reject Submission', cls: 'dashboard-mini-btn is-danger' },
+    ].forEach(function (cfg) {
+      const btn = _el('button', cfg.cls, cfg.label);
+      btn.type = 'button';
+      btn.addEventListener('click', async function () {
+        const note = noteInput.value.trim();
+        if ((cfg.action === 'reject' || cfg.action === 'request_info') && !note) {
+          _toast('Please provide a reviewer reason before rejecting or requesting info.', 'error');
+          noteInput.focus();
+          return;
+        }
+        btn.disabled = true;
+        try {
+          await AnimeWallAPI.admin.moderateSubmission(wp.public_id, {
+            action: cfg.action,
+            reviewer_note: note || 'Approved via governance dashboard',
+          });
+          _toast(`Submission ${cfg.action === 'approve' ? 'approved' : (cfg.action === 'reject' ? 'rejected' : 'updated (info requested)')}.`, 'success');
+          open('submissions');
+        } catch (err) {
+          _toast(_formatApiError(err, 'Moderation action failed.'), 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+      btnRow.appendChild(btn);
+    });
+    modBox.appendChild(btnRow);
+    return modBox;
+  }
+
+  function _buildRightsRecordCard(rec, canManageRights) {
+    const recCard = _el('div', 'dashboard-rights-drawer');
+    const top = _el('div', 'dashboard-card-header');
+    top.style.marginBottom = '0.45rem';
+    top.appendChild(_el('strong', '', `${rec.rights_type || 'artwork'} · ${rec.rights_holder_name || 'Unknown Holder'}`));
+    const badges = _el('div', 'dashboard-actions-cell');
+    badges.appendChild(_el('span', 'dashboard-badge' + (rec.status === 'verified' ? ' is-ok' : (rec.status === 'revoked' || rec.status === 'rejected' ? ' is-accent' : '')), rec.status));
+    badges.appendChild(_el('span', 'dashboard-badge' + (rec.has_permission_evidence ? ' is-ok' : ' is-warn'), rec.has_permission_evidence ? 'Evidence On File' : 'No Evidence'));
+    badges.appendChild(_renderExpiryBadge(rec));
+    top.appendChild(badges);
+    recCard.appendChild(top);
+
+    const metaLines = [
+      `License: ${rec.license_name || '—'} · Territory: ${rec.territory_scope || 'unknown'}`,
+      `Flags: display=${Boolean(rec.public_display_allowed)} · downloads=${Boolean(rec.downloads_allowed)} · commercial=${Boolean(rec.commercial_use_allowed)} · mods=${Boolean(rec.modifications_allowed)}`,
+      `Required Credit: ${rec.required_credit || 'None'} · Granted: ${_formatTimestamp(rec.granted_at)} · Expires: ${_formatTimestamp(rec.expires_at)}`,
+    ];
+    if (rec.evidence_summary) metaLines.push(`Evidence Summary: ${rec.evidence_summary}`);
+    if (rec.has_evidence_file) metaLines.push('Evidence File: On file (private server reference)');
+    if (rec.revocation_reason) metaLines.push(`Revocation Reason: ${rec.revocation_reason} (${_formatTimestamp(rec.revoked_at)})`);
+    if (rec.review_notes) metaLines.push(`Review Notes: ${rec.review_notes}`);
+
+    metaLines.forEach(function (txt) {
+      recCard.appendChild(_el('div', 'dashboard-meta-line', txt));
+    });
+
+    if (canManageRights) {
+      const formGrid = _el('div', 'dashboard-inline-form');
+      const evidenceInput = _makeInput('text', 'dashboard-input', 'Documented evidence / proof summary', rec.evidence_summary || '');
+      const grantInput = _makeInput('text', 'dashboard-input', 'ISO grant timestamp (e.g. 2026-12-05T00:00:00Z)', rec.granted_at || new Date().toISOString());
+      const creditInput = _makeInput('text', 'dashboard-input', 'Required creator attribution', rec.required_credit || '');
+      const notesInput = _makeInput('text', 'dashboard-input', 'Review notes / revocation reason', '');
+      const dispCb = _makeCheckbox('Public Display Allowed', rec.status === 'verified' ? rec.public_display_allowed : true);
+      const dlCb = _makeCheckbox('Downloads Allowed', rec.downloads_allowed);
+
+      formGrid.appendChild(_makeField('Evidence Summary (required to verify)', evidenceInput));
+      formGrid.appendChild(_makeField('Granted At (ISO-8601 UTC)', grantInput));
+      formGrid.appendChild(_makeField('Required Attribution', creditInput));
+      formGrid.appendChild(_makeField('Review Notes / Reason', notesInput));
+
+      const checksRow = _el('div', 'dashboard-actions-cell');
+      checksRow.appendChild(dispCb.wrapper);
+      checksRow.appendChild(dlCb.wrapper);
+      formGrid.appendChild(checksRow);
+
+      const actRow = _el('div', 'dashboard-actions-cell');
+      [
+        { status: 'verified', label: 'Verify Rights', cls: 'dashboard-mini-btn is-primary' },
+        { status: 'rejected', label: 'Reject Rights', cls: 'dashboard-mini-btn' },
+        { status: 'revoked', label: 'Revoke Rights', cls: 'dashboard-mini-btn is-danger' },
+      ].forEach(function (cfg) {
+        const btn = _el('button', cfg.cls, cfg.label);
+        btn.type = 'button';
+        btn.addEventListener('click', async function () {
+          const noteVal = notesInput.value.trim();
+          const evVal = evidenceInput.value.trim();
+          if (cfg.status === 'verified' && !evVal && !rec.has_evidence_file) {
+            _toast('Verification requires documented evidence summary or private evidence file (source URL alone is insufficient).', 'error');
+            evidenceInput.focus();
+            return;
+          }
+          if ((cfg.status === 'rejected' || cfg.status === 'revoked') && !noteVal) {
+            _toast(`Please enter a ${cfg.status === 'revoked' ? 'revocation reason' : 'rejection note'}.`, 'error');
+            notesInput.focus();
+            return;
+          }
+          btn.disabled = true;
+          try {
+            const payload = {
+              status: cfg.status,
+              public_display_allowed: cfg.status === 'verified' ? dispCb.input.checked : false,
+              downloads_allowed: cfg.status === 'verified' ? dlCb.input.checked : false,
+              evidence_summary: evVal || undefined,
+              granted_at: grantInput.value.trim() || undefined,
+              required_credit: creditInput.value.trim() || undefined,
+              review_notes: noteVal || `Reviewed as ${cfg.status}`,
+              revocation_reason: cfg.status === 'revoked' ? noteVal : undefined,
+            };
+            await AnimeWallAPI.admin.reviewRights(rec.id, payload);
+            _toast(`Rights record updated to ${cfg.status}.`, 'success');
+            open('submissions');
+          } catch (err) {
+            _toast(_formatApiError(err, 'Rights update failed.'), 'error');
+          } finally {
+            btn.disabled = false;
+          }
+        });
+        actRow.appendChild(btn);
+      });
+      formGrid.appendChild(actRow);
+      recCard.appendChild(formGrid);
+    }
+
+    return recCard;
+  }
+
+  function _buildAddRightsBox(publicId) {
+    const box = _el('div', 'dashboard-rights-drawer');
+    box.appendChild(_el('div', 'dashboard-subpanel-title', 'Attach Rights Record'));
+
+    const holderIn = _makeInput('text', 'dashboard-input', 'Rights holder name', '');
+    const licenseIn = _makeInput('text', 'dashboard-input', 'License name (e.g. Custom Written Permission)', '');
+    const evidenceIn = _makeInput('text', 'dashboard-input', 'Evidence summary / ticket reference', '');
+    const creditIn = _makeInput('text', 'dashboard-input', 'Required attribution text', '');
+    const grantIn = _makeInput('text', 'dashboard-input', 'Granted At (ISO UTC)', new Date().toISOString());
+    const typeSel = _el('select', 'dashboard-input');
+    ['artwork', 'character_ip', 'trademark', 'other'].forEach(function (t) {
+      const opt = _el('option', '', t);
+      opt.value = t;
+      typeSel.appendChild(opt);
+    });
+
+    const grid = _el('div', 'dashboard-inline-form');
+    grid.appendChild(_makeField('Rights Type', typeSel));
+    grid.appendChild(_makeField('Rights Holder', holderIn));
+    grid.appendChild(_makeField('License Name', licenseIn));
+    grid.appendChild(_makeField('Evidence Summary', evidenceIn));
+    grid.appendChild(_makeField('Required Credit', creditIn));
+    grid.appendChild(_makeField('Granted At (ISO UTC)', grantIn));
+
+    const addBtn = _el('button', 'dashboard-mini-btn', 'Add Rights Record');
+    addBtn.type = 'button';
+    addBtn.addEventListener('click', async function () {
+      if (!holderIn.value.trim() || !licenseIn.value.trim()) {
+        _toast('Rights holder and license name are required.', 'error');
+        return;
+      }
+      addBtn.disabled = true;
+      try {
+        await AnimeWallAPI.admin.addRightsRecord(publicId, {
+          rights_type: typeSel.value,
+          rights_holder_name: holderIn.value.trim(),
+          license_name: licenseIn.value.trim(),
+          evidence_summary: evidenceIn.value.trim() || undefined,
+          required_credit: creditIn.value.trim() || undefined,
+          granted_at: grantIn.value.trim() || undefined,
+          attribution_required: true,
+        });
+        _toast('Rights record attached.', 'success');
+        open('submissions');
+      } catch (err) {
+        _toast(_formatApiError(err, 'Could not attach rights record.'), 'error');
+      } finally {
+        addBtn.disabled = false;
+      }
+    });
+    grid.appendChild(addBtn);
+    box.appendChild(grid);
+    return box;
+  }
+
+  async function _renderSubmissionDetailPanel(container, publicId, canModerate, canReadRights, canManageRights, isStale) {
+    container.textContent = '';
+    const loadingCard = _el('div', 'dashboard-card dashboard-loading-box');
+    loadingCard.appendChild(_el('p', 'auth-field-hint', `Loading governance details for ${publicId}...`));
+    container.appendChild(loadingCard);
+
+    let detail;
+    try {
+      detail = await AnimeWallAPI.admin.getSubmissionDetail(publicId);
+    } catch (err) {
+      if (isStale()) return;
+      container.textContent = '';
+      const errCard = _el('div', 'dashboard-card dashboard-error-box');
+      errCard.appendChild(_el('p', '', _formatApiError(err, 'Could not load artwork review detail.')));
+      container.appendChild(errCard);
+      return;
+    }
+    if (isStale()) return;
+    container.textContent = '';
+
+    const wp = detail.wallpaper || {};
+    const panel = _el('div', 'dashboard-card');
+    const hdr = _el('div', 'dashboard-card-header');
+    const titleBox = _el('div', '');
+    titleBox.appendChild(_el('h3', 'dashboard-card-title', `Review: ${wp.title || wp.public_id}`));
+    titleBox.appendChild(_el('div', 'auth-field-hint', `${wp.public_id || ''} · Submitted ${_formatTimestamp(detail.submitted_at)} · Moderated ${_formatTimestamp(detail.moderated_at)}`));
+    hdr.appendChild(titleBox);
+
+    const hdrActions = _el('div', 'dashboard-actions-cell');
+    hdrActions.appendChild(_el('span', 'dashboard-badge is-accent', detail.submission_status || 'pending'));
+    if (detail.storage_cleanup_pending) {
+      hdrActions.appendChild(_el('span', 'dashboard-badge is-warn', 'Storage Cleanup Pending'));
+    }
+    const closeBtn = _el('button', 'dashboard-mini-btn', 'Close Detail');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', function () {
+      _state.selectedSubmissionId = null;
+      container.textContent = '';
+    });
+    hdrActions.appendChild(closeBtn);
+    hdr.appendChild(hdrActions);
+    panel.appendChild(hdr);
+
+    const grid = _el('div', 'dashboard-review-grid');
+    const leftCol = _el('div', 'dashboard-review-col');
+    const previewFrame = _el('div', 'dashboard-preview-frame');
+    const previewSrc = detail.admin_preview_url || wp.preview_url || wp.image_url || '';
+    if (_isSafeUrl(previewSrc)) {
+      const img = _el('img', 'dashboard-preview-img');
+      img.src = previewSrc;
+      img.alt = `${wp.title || 'Submission'} preview`;
+      img.addEventListener('error', function () {
+        previewFrame.textContent = '';
+        previewFrame.appendChild(_el('p', 'auth-field-hint', 'Signed preview URL expired or unavailable.'));
+      });
+      previewFrame.appendChild(img);
+    } else {
+      previewFrame.appendChild(_el('p', 'auth-field-hint', 'No storage preview object available for this item.'));
+    }
+    leftCol.appendChild(previewFrame);
+
+    const infoBox = _el('div', 'dashboard-rights-drawer');
+    [
+      `Anime: ${wp.anime_name || '—'} · Artist: ${wp.artist_name || 'Unknown'}`,
+      `Dimensions: ${wp.width || '—'} × ${wp.height || '—'} (${wp.resolution_label || '—'})`,
+      `Submitted License: ${wp.license_name || '—'}`,
+      `Attribution Text: ${wp.attribution_text || '—'}`,
+      `Moderation Notes: ${detail.moderation_notes || 'None'}`,
+    ].forEach(function (txt) {
+      infoBox.appendChild(_el('div', 'dashboard-meta-line', txt));
+    });
+    if (_isSafeUrl(wp.source_url)) {
+      const srcLink = _el('a', 'dashboard-mini-link', 'View Submitted Source URL');
+      srcLink.href = wp.source_url;
+      srcLink.target = '_blank';
+      srcLink.rel = 'noopener noreferrer';
+      infoBox.appendChild(srcLink);
+    }
+    if (_isSafeUrl(wp.license_url)) {
+      const licLink = _el('a', 'dashboard-mini-link', 'View License URL');
+      licLink.href = wp.license_url;
+      licLink.target = '_blank';
+      licLink.rel = 'noopener noreferrer';
+      infoBox.appendChild(licLink);
+    }
+    leftCol.appendChild(infoBox);
+
+    const modBox = _buildSubmissionModerationBox(detail, canModerate);
+    if (modBox) leftCol.appendChild(modBox);
+    grid.appendChild(leftCol);
+
+    const rightCol = _el('div', 'dashboard-review-col');
+    rightCol.appendChild(_el('div', 'dashboard-subpanel-title', 'Rights & Authorization Governance'));
+    if (!canReadRights) {
+      rightCol.appendChild(_el('p', 'auth-field-hint', 'Rights inspection restricted by active role/permissions.'));
+    } else {
+      const recs = Array.isArray(detail.rights_records) ? detail.rights_records : [];
+      if (recs.length === 0) {
+        rightCol.appendChild(_el('p', 'auth-field-hint', 'No rights records attached to this artwork.'));
+      } else {
+        recs.forEach(function (rec) {
+          rightCol.appendChild(_buildRightsRecordCard(rec, canManageRights));
+        });
+      }
+      if (canManageRights && wp.public_id) {
+        rightCol.appendChild(_buildAddRightsBox(wp.public_id));
+      }
+    }
+
+    rightCol.appendChild(_el('div', 'dashboard-subpanel-title', 'Governance Audit History'));
+    const history = Array.isArray(detail.audit_history) ? detail.audit_history : [];
+    if (history.length === 0) {
+      rightCol.appendChild(_el('p', 'auth-field-hint', 'No governance audit entries recorded yet.'));
+    } else {
+      const hWrap = _el('div', 'dashboard-table-wrap');
+      const hTable = _el('table', 'dashboard-table');
+      const hBody = _el('tbody');
+      history.forEach(function (log) {
+        const tr = _el('tr');
+        tr.appendChild(_el('td', '', _formatTimestamp(log.created_at)));
+        tr.appendChild(_el('td')).appendChild(_el('span', 'dashboard-badge', log.action));
+        tr.appendChild(_el('td', '', log.actor_role || '—'));
+        tr.appendChild(_el('td', '', log.reason || '—'));
+        hBody.appendChild(tr);
+      });
+      hTable.appendChild(hBody);
+      hWrap.appendChild(hTable);
+      rightCol.appendChild(hWrap);
+    }
+
+    grid.appendChild(rightCol);
+    panel.appendChild(grid);
+    container.appendChild(panel);
+  }
+
   async function _renderSubmissions(host, _actor, perms, isStale) {
     const canReadSubs = perms.has('submissions:read') || perms.has('submissions:moderate');
     const canModerate = perms.has('submissions:moderate');
@@ -650,7 +1037,7 @@ const AnimeWallDashboard = (function () {
 
     const toolbar = _el('div', 'dashboard-toolbar');
     const statusSel = _el('select', 'dashboard-input');
-    ['pending', 'approved', 'rejected', 'all'].forEach(function (st) {
+    ['pending', 'info_requested', 'approved', 'rejected', 'all'].forEach(function (st) {
       const opt = _el('option', '', `Status: ${st}`);
       opt.value = st;
       if (st === _state.subStatusFilter) opt.selected = true;
@@ -658,6 +1045,7 @@ const AnimeWallDashboard = (function () {
     });
     statusSel.addEventListener('change', function () {
       _state.subStatusFilter = statusSel.value;
+      _state.selectedSubmissionId = null;
       open('submissions');
     });
     toolbar.appendChild(statusSel);
@@ -670,6 +1058,7 @@ const AnimeWallDashboard = (function () {
     if (isStale()) return;
     host.textContent = '';
 
+    const detailHost = _el('div', 'dashboard-detail-host');
     const items = Array.isArray(res.data) ? res.data : [];
     if (items.length === 0) {
       card.appendChild(_el('p', 'auth-field-hint', `No submissions in '${_state.subStatusFilter}' state.`));
@@ -681,7 +1070,7 @@ const AnimeWallDashboard = (function () {
     const table = _el('table', 'dashboard-table');
     const thead = _el('thead');
     const hrow = _el('tr');
-    ['Artwork', 'Anime / Artist', 'Status', 'Actions'].forEach(function (c) {
+    ['Artwork', 'Anime / Artist', 'Submission', 'Rights & Expiry', 'Actions'].forEach(function (c) {
       hrow.appendChild(_el('th', '', c));
     });
     thead.appendChild(hrow);
@@ -690,94 +1079,37 @@ const AnimeWallDashboard = (function () {
     const tbody = _el('tbody');
     items.forEach(function (entry) {
       const wp = entry.wallpaper || {};
+      const rs = entry.rights_summary || {};
       const tr = _el('tr');
 
       const titleTd = _el('td');
       titleTd.appendChild(_el('div', '', wp.title || wp.public_id));
       titleTd.appendChild(_el('div', 'auth-field-hint', wp.public_id || ''));
-      const rightsContainer = _el('div', '');
-      titleTd.appendChild(rightsContainer);
       tr.appendChild(titleTd);
 
       tr.appendChild(_el('td', '', `${wp.anime_name || '—'} · ${wp.artist_name || 'Unknown'}`));
       tr.appendChild(_el('td')).appendChild(_el('span', 'dashboard-badge' + (entry.submission_status === 'pending' ? ' is-accent' : ''), entry.submission_status));
 
+      const rightsTd = _el('td');
+      const rBadges = _el('div', 'dashboard-actions-cell');
+      const rawStatuses = Array.isArray(rs.rights_statuses) ? rs.rights_statuses : (Array.isArray(rs.statuses) ? rs.statuses : []);
+      const rStatuses = rawStatuses.length ? rawStatuses.join(', ') : 'none';
+      const rVerified = typeof rs.display_allowed === 'boolean' ? rs.display_allowed : Boolean(rs.rights_verified);
+      rBadges.appendChild(_el('span', 'dashboard-badge' + (rVerified ? ' is-ok' : ''), rVerified ? 'Verified Rights' : `Rights: ${rStatuses}`));
+      rBadges.appendChild(_renderExpiryBadge(rs));
+      rightsTd.appendChild(rBadges);
+      tr.appendChild(rightsTd);
+
       const actTd = _el('td');
       const actCell = _el('div', 'dashboard-actions-cell');
-
-      if (canReadRights && wp.public_id) {
-        const inspectBtn = _el('button', 'dashboard-mini-btn', 'Inspect Rights');
-        inspectBtn.type = 'button';
-        inspectBtn.addEventListener('click', async function () {
-          try {
-            const rdata = await AnimeWallAPI.admin.getWallpaperRights(wp.public_id);
-            rightsContainer.textContent = '';
-            const box = _el('div', 'dashboard-rights-drawer');
-            const recs = Array.isArray(rdata.rights_records) ? rdata.rights_records : [];
-            if (recs.length === 0) {
-              box.textContent = 'No rights records attached.';
-            } else {
-              recs.forEach(function (rec) {
-                const line = _el('div', '', `${rec.rights_type} · ${rec.license_name} · status=${rec.status} · display=${rec.public_display_allowed} · downloads=${rec.downloads_allowed}`);
-                box.appendChild(line);
-                if (canManageRights) {
-                  const rBtns = _el('div', 'dashboard-actions-cell');
-                  rBtns.style.marginTop = '0.35rem';
-                  ['verified', 'rejected', 'revoked'].forEach(function (nextStatus) {
-                    const rb = _el('button', 'dashboard-mini-btn', `Set ${nextStatus}`);
-                    rb.type = 'button';
-                    rb.addEventListener('click', async function () {
-                      try {
-                        await AnimeWallAPI.admin.reviewRights(rec.id, {
-                          status: nextStatus,
-                          public_display_allowed: nextStatus === 'verified',
-                          review_notes: `Reviewed in dashboard (${nextStatus})`,
-                        });
-                        _toast(`Rights record set to ${nextStatus}.`, 'success');
-                        open('submissions');
-                      } catch (err) {
-                        _toast(_formatApiError(err, 'Rights update failed.'), 'error');
-                      }
-                    });
-                    rBtns.appendChild(rb);
-                  });
-                  box.appendChild(rBtns);
-                }
-              });
-            }
-            rightsContainer.appendChild(box);
-          } catch (err) {
-            _toast(_formatApiError(err, 'Could not load rights.'), 'error');
-          }
+      if (wp.public_id) {
+        const detailBtn = _el('button', 'dashboard-mini-btn' + (_state.selectedSubmissionId === wp.public_id ? ' is-primary' : ''), 'Review Detail');
+        detailBtn.type = 'button';
+        detailBtn.addEventListener('click', function () {
+          _state.selectedSubmissionId = wp.public_id;
+          _renderSubmissionDetailPanel(detailHost, wp.public_id, canModerate, canReadRights, canManageRights, isStale);
         });
-        actCell.appendChild(inspectBtn);
-      }
-
-      if (canModerate && entry.submission_status === 'pending' && wp.public_id) {
-        const approveBtn = _el('button', 'dashboard-mini-btn is-primary', 'Approve');
-        approveBtn.type = 'button';
-        approveBtn.addEventListener('click', async function () {
-          try {
-            await AnimeWallAPI.admin.moderateSubmission(wp.public_id, { action: 'approve', reviewer_note: 'Approved via dashboard' });
-            _toast(`Approved ${wp.public_id}.`, 'success');
-            open('submissions');
-          } catch (err) {
-            _toast(_formatApiError(err, 'Approval failed.'), 'error');
-          }
-        });
-        const rejectBtn = _el('button', 'dashboard-mini-btn', 'Reject');
-        rejectBtn.type = 'button';
-        rejectBtn.addEventListener('click', async function () {
-          try {
-            await AnimeWallAPI.admin.moderateSubmission(wp.public_id, { action: 'reject', reviewer_note: 'Rejected via dashboard' });
-            _toast(`Rejected ${wp.public_id}.`, 'info');
-            open('submissions');
-          } catch (err) {
-            _toast(_formatApiError(err, 'Rejection failed.'), 'error');
-          }
-        });
-        actCell.appendChild(approveBtn);
-        actCell.appendChild(rejectBtn);
+        actCell.appendChild(detailBtn);
       }
 
       if (actCell.children.length === 0) {
@@ -792,6 +1124,11 @@ const AnimeWallDashboard = (function () {
     wrap.appendChild(table);
     card.appendChild(wrap);
     host.appendChild(card);
+    host.appendChild(detailHost);
+
+    if (_state.selectedSubmissionId && items.some(function (it) { return it.wallpaper && it.wallpaper.public_id === _state.selectedSubmissionId; })) {
+      _renderSubmissionDetailPanel(detailHost, _state.selectedSubmissionId, canModerate, canReadRights, canManageRights, isStale);
+    }
   }
 
   // ------------------------------------------------------------------------
@@ -959,6 +1296,14 @@ const AnimeWallDashboard = (function () {
     const filterSel = _el('select', 'dashboard-input');
     [
       ['', 'All Actions'],
+      ['submission.approved', 'submission.approved'],
+      ['submission.rejected', 'submission.rejected'],
+      ['submission.info_requested', 'submission.info_requested'],
+      ['rights.created', 'rights.created'],
+      ['rights.verified', 'rights.verified'],
+      ['rights.rejected', 'rights.rejected'],
+      ['rights.revoked', 'rights.revoked'],
+      ['rights.expired_cleanup', 'rights.expired_cleanup'],
       ['rbac.access_denied', 'rbac.access_denied'],
       ['rbac.permissions_updated', 'rbac.permissions_updated'],
       ['user.role_changed', 'user.role_changed'],
@@ -1017,9 +1362,11 @@ const AnimeWallDashboard = (function () {
   // Module 6: User Profile, Favorites, Submissions & Security Settings
   // ------------------------------------------------------------------------
   async function _renderAccount(host, user, _perms, isStale) {
-    const [favRes, subRes] = await Promise.all([
+    let subLoadFailed = false;
+    const [favRes, subRes, catRes] = await Promise.all([
       AnimeWallAPI.favorites.list().catch(function () { return { total: 0, data: [] }; }),
-      AnimeWallAPI.submissions.mySubmissions().catch(function () { return { total: 0, data: [] }; }),
+      AnimeWallAPI.submissions.mySubmissions().catch(function () { subLoadFailed = true; return { total: 0, data: [] }; }),
+      AnimeWallAPI.categories.list().catch(function () { return []; }),
     ]);
     if (isStale()) return;
     host.textContent = '';
@@ -1028,6 +1375,7 @@ const AnimeWallDashboard = (function () {
       ? favRes.total
       : (favRes && Array.isArray(favRes.data) ? favRes.data.length : 0);
     const subItems = (subRes && Array.isArray(subRes.data)) ? subRes.data : [];
+    const categories = Array.isArray(catRes) ? catRes : [];
 
     const grid = _el('div', 'dashboard-metrics-grid');
     [
@@ -1049,7 +1397,7 @@ const AnimeWallDashboard = (function () {
     hdr.appendChild(_el('span', 'dashboard-badge is-accent', user.username));
     profileCard.appendChild(hdr);
 
-    const info = _el('p', 'mfa-description', `Signed in as ${user.username} (${user.email}). Use your favorites library for cloud-synced wallpapers and downloads.`);
+    const info = _el('p', 'mfa-description', `Signed in as ${user.username} (${user.email}). Use your favorites library for cloud-synced wallpapers or submit new verified artwork.`);
     profileCard.appendChild(info);
 
     const btnRow = _el('div', 'dashboard-actions-cell');
@@ -1074,6 +1422,164 @@ const AnimeWallDashboard = (function () {
 
     profileCard.appendChild(btnRow);
     host.appendChild(profileCard);
+
+    // My Submissions History Card
+    const mySubsCard = _el('div', 'dashboard-card');
+    const mySubsHdr = _el('div', 'dashboard-card-header');
+    mySubsHdr.appendChild(_el('h2', 'dashboard-card-title', 'My Artwork Submissions'));
+    mySubsHdr.appendChild(_el('span', 'dashboard-badge', `${subItems.length} total`));
+    mySubsCard.appendChild(mySubsHdr);
+
+    if (subLoadFailed) {
+      mySubsCard.appendChild(_el('p', 'auth-field-hint', 'Unable to load your submissions right now. Please refresh to retry.'));
+    } else if (subItems.length === 0) {
+      mySubsCard.appendChild(_el('p', 'auth-field-hint', 'You have not submitted any artwork yet. Use the form below to submit verifiable original or licensed work.'));
+    } else {
+      const sWrap = _el('div', 'dashboard-table-wrap');
+      const sTable = _el('table', 'dashboard-table');
+      const sHead = _el('thead');
+      const sHRow = _el('tr');
+      ['Artwork', 'Status', 'Rights Status', 'Reviewer / Governance Notes', 'Submitted'].forEach(function (c) {
+        sHRow.appendChild(_el('th', '', c));
+      });
+      sHead.appendChild(sHRow);
+      sTable.appendChild(sHead);
+      const sBody = _el('tbody');
+      subItems.forEach(function (item) {
+        const wp = item.wallpaper || {};
+        const tr = _el('tr');
+        const tTd = _el('td');
+        tTd.appendChild(_el('div', '', wp.title || wp.public_id));
+        tTd.appendChild(_el('div', 'auth-field-hint', `${wp.anime_name || '—'} · ${wp.public_id || ''}`));
+        tr.appendChild(tTd);
+        tr.appendChild(_el('td')).appendChild(_el('span', 'dashboard-badge' + (item.submission_status === 'approved' ? ' is-ok' : (item.submission_status === 'info_requested' ? ' is-warn' : '')), item.submission_status));
+        tr.appendChild(_el('td', '', item.rights_verified ? 'Verified' : (Array.isArray(item.rights_statuses) && item.rights_statuses.length ? item.rights_statuses.join(', ') : 'Pending')));
+        tr.appendChild(_el('td', '', item.revocation_reason || item.moderation_notes || '—'));
+        tr.appendChild(_el('td', '', _formatTimestamp(item.submitted_at || wp.created_at)));
+        sBody.appendChild(tr);
+      });
+      sTable.appendChild(sBody);
+      sWrap.appendChild(sTable);
+      mySubsCard.appendChild(sWrap);
+    }
+    host.appendChild(mySubsCard);
+
+    // Artwork Submission Form Card
+    const subCard = _el('div', 'dashboard-card');
+    const subHdr = _el('div', 'dashboard-card-header');
+    subHdr.appendChild(_el('h2', 'dashboard-card-title', 'Submit Verified Artwork'));
+    subHdr.appendChild(_el('span', 'dashboard-badge', 'Private Staging'));
+    subCard.appendChild(subHdr);
+    subCard.appendChild(_el('p', 'auth-field-hint', 'Uploads remain private until staff verify rights evidence and approve publication. Source links alone do not constitute rights proof.'));
+
+    const form = _el('form', 'dashboard-inline-form');
+    form.id = 'dashboard-submission-form';
+
+    const fileIn = _makeInput('file', 'dashboard-input');
+    fileIn.accept = 'image/png,image/jpeg,image/webp';
+    const titleIn = _makeInput('text', 'dashboard-input', 'Artwork title');
+    const animeIn = _makeInput('text', 'dashboard-input', 'Original Work / Series');
+    const artistIn = _makeInput('text', 'dashboard-input', 'Artist / Creator name');
+
+    const catSel = _el('select', 'dashboard-input');
+    if (categories.length === 0) {
+      const opt = _el('option', '', 'nature');
+      opt.value = 'nature';
+      catSel.appendChild(opt);
+    } else {
+      categories.forEach(function (c) {
+        const opt = _el('option', '', c.name || c.slug);
+        opt.value = c.slug || c.name;
+        catSel.appendChild(opt);
+      });
+    }
+
+    const licNameIn = _makeInput('text', 'dashboard-input', 'e.g. Original Creator License / CC-BY 4.0');
+    const licUrlIn = _makeInput('url', 'dashboard-input', 'https://... (optional license terms)');
+    const srcUrlIn = _makeInput('url', 'dashboard-input', 'https://... (optional source reference)');
+    const holderIn = _makeInput('text', 'dashboard-input', 'Rights holder name');
+    const creditIn = _makeInput('text', 'dashboard-input', 'Required attribution / credit text');
+    const grantIn = _makeInput('text', 'dashboard-input', 'ISO UTC timestamp', new Date().toISOString());
+    const evIn = _makeInput('text', 'dashboard-input', 'Permission / authorship proof details');
+    const descIn = _makeInput('text', 'dashboard-input', 'Short artwork description');
+
+    const dispCb = _makeCheckbox('Allow Public Display', true);
+    const dlCb = _makeCheckbox('Allow Wallpaper Downloads', false);
+    const attrCb = _makeCheckbox('Require Creator Attribution', true);
+
+    form.appendChild(_makeField('Image File (PNG / JPEG / WEBP, max 15 MB)', fileIn));
+    form.appendChild(_makeField('Title', titleIn));
+    form.appendChild(_makeField('Series / Original Label', animeIn));
+    form.appendChild(_makeField('Artist / Creator', artistIn));
+    form.appendChild(_makeField('Category', catSel));
+    form.appendChild(_makeField('License Name', licNameIn));
+    form.appendChild(_makeField('Rights Holder Name', holderIn));
+    form.appendChild(_makeField('Required Attribution', creditIn));
+    form.appendChild(_makeField('Evidence / Proof Summary', evIn));
+    form.appendChild(_makeField('Granted At (ISO-8601 UTC)', grantIn));
+    form.appendChild(_makeField('License URL (optional)', licUrlIn));
+    form.appendChild(_makeField('Source URL (optional)', srcUrlIn));
+    form.appendChild(_makeField('Description (optional)', descIn));
+
+    const cbRow = _el('div', 'dashboard-actions-cell');
+    cbRow.appendChild(dispCb.wrapper);
+    cbRow.appendChild(dlCb.wrapper);
+    cbRow.appendChild(attrCb.wrapper);
+    form.appendChild(cbRow);
+
+    const submitMsg = _el('p', 'auth-field-hint', '');
+    const submitBtn = _el('button', 'dashboard-mini-btn is-primary', 'Submit Artwork for Review');
+    submitBtn.type = 'submit';
+    form.appendChild(submitMsg);
+    form.appendChild(submitBtn);
+
+    form.addEventListener('submit', async function (e) {
+      e.preventDefault();
+      const file = fileIn.files && fileIn.files[0];
+      if (!file) {
+        _toast('Please choose an artwork image file.', 'error');
+        return;
+      }
+      if (!titleIn.value.trim() || !animeIn.value.trim() || !licNameIn.value.trim()) {
+        _toast('Title, Series/Original Label, and License Name are required.', 'error');
+        return;
+      }
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('title', titleIn.value.trim());
+      fd.append('anime_name', animeIn.value.trim());
+      fd.append('category_slug', catSel.value);
+      fd.append('license_name', licNameIn.value.trim());
+      if (artistIn.value.trim()) fd.append('artist_name', artistIn.value.trim());
+      if (holderIn.value.trim()) fd.append('rights_holder_name', holderIn.value.trim());
+      if (creditIn.value.trim()) fd.append('required_credit', creditIn.value.trim());
+      if (evIn.value.trim()) fd.append('evidence_summary', evIn.value.trim());
+      if (grantIn.value.trim()) fd.append('granted_at', grantIn.value.trim());
+      if (licUrlIn.value.trim()) fd.append('license_url', licUrlIn.value.trim());
+      if (srcUrlIn.value.trim()) fd.append('source_url', srcUrlIn.value.trim());
+      if (descIn.value.trim()) fd.append('description', descIn.value.trim());
+      fd.append('public_display_allowed', String(dispCb.input.checked));
+      fd.append('downloads_allowed', String(dlCb.input.checked));
+      fd.append('attribution_required', String(attrCb.input.checked));
+      fd.append('territory_scope', 'worldwide');
+
+      submitBtn.disabled = true;
+      submitMsg.textContent = 'Uploading to private moderation staging...';
+      try {
+        await AnimeWallAPI.submissions.create(fd);
+        _toast('Artwork uploaded to private review queue.', 'success');
+        open('account');
+      } catch (err) {
+        const msg = _formatApiError(err, 'Submission upload failed.');
+        submitMsg.textContent = msg;
+        _toast(msg, 'error');
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+
+    subCard.appendChild(form);
+    host.appendChild(subCard);
   }
 
   function setupListeners() {

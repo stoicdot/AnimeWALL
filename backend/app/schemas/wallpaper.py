@@ -120,8 +120,14 @@ class DownloadResponse(BaseModel):
 
 
 class ModerationRequest(BaseModel):
-    action: Literal["approve", "reject"]
+    action: Literal["approve", "reject", "request_info"]
     reviewer_note: str | None = Field(default=None, max_length=3000)
+
+    @model_validator(mode="after")
+    def validate_note_for_negative_or_hold(self):
+        if self.action in {"reject", "request_info"} and not (self.reviewer_note and self.reviewer_note.strip()):
+            raise ValueError(f"reviewer_note is required when action is '{self.action}'.")
+        return self
 
 
 class RightsRecordCreate(BaseModel):
@@ -131,6 +137,7 @@ class RightsRecordCreate(BaseModel):
     license_url: HttpUrl | None = None
     source_url: HttpUrl | None = None
     permission_evidence_path: str | None = Field(default=None, max_length=500)
+    evidence_summary: str | None = Field(default=None, max_length=2000)
     public_display_allowed: bool = False
     commercial_use_allowed: bool = False
     downloads_allowed: bool = False
@@ -156,8 +163,12 @@ class RightsRecordCreate(BaseModel):
 class RightsReviewRequest(BaseModel):
     status: Literal["verified", "rejected", "revoked"]
     review_notes: str | None = Field(default=None, max_length=3000)
+    revocation_reason: str | None = Field(default=None, max_length=3000)
     rights_holder_name: str | None = Field(default=None, min_length=1, max_length=200)
     license_name: str | None = Field(default=None, min_length=1, max_length=100)
+    license_url: HttpUrl | None = None
+    source_url: HttpUrl | None = None
+    evidence_summary: str | None = Field(default=None, max_length=2000)
     public_display_allowed: bool | None = None
     downloads_allowed: bool | None = None
     commercial_use_allowed: bool | None = None
@@ -177,4 +188,11 @@ class RightsReviewRequest(BaseModel):
                 raise ValueError(f"{field_name} must include a timezone.")
         if self.granted_at and self.expires_at and self.expires_at <= self.granted_at:
             raise ValueError("expires_at must be later than granted_at.")
+        if self.status == "rejected" and not (self.review_notes and self.review_notes.strip()):
+            raise ValueError("review_notes is required when rejecting a rights record.")
+        if self.status == "revoked" and not (
+            (self.revocation_reason and self.revocation_reason.strip())
+            or (self.review_notes and self.review_notes.strip())
+        ):
+            raise ValueError("revocation_reason or review_notes is required when revoking rights.")
         return self

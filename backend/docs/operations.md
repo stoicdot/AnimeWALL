@@ -49,30 +49,29 @@ If the API returns `STORAGE_UNAVAILABLE`, check bucket existence, Supabase URL, 
 
 ## 5. Rights review and publishing
 
-A user declaration is not itself proof of distribution rights. A wallpaper remains hidden until an administrator verifies the artwork permission record and the wallpaper is approved. Public publishing requires a verified, currently effective, unexpired, worldwide public-display permission and complete required attribution. Downloads additionally require `downloads_allowed`. If any additional rights records are attached (for example character IP or trademarks), every attached record is checked too.
+A user declaration or `source_url` link is not itself proof of distribution rights. A wallpaper remains hidden until an authorized staff member verifies the artwork permission record (`evidence_summary` or `permission_evidence_path`, valid `granted_at`, and complete `required_credit` when `attribution_required` is enabled) and a moderator approves publication. Public publishing requires `submission_status = 'approved'`, a verified, currently effective, unexpired, worldwide public-display permission, and complete required attribution. Downloads additionally require `downloads_allowed = true` and a private asset in `wallpaper-originals`.
 
-Admin moderation flow:
+Admin moderation flow (enforced via granular RBAC and staff MFA):
 
-1. `GET /api/admin/submissions?submission_status=pending`.
-2. For each candidate, inspect `GET /api/admin/wallpapers/{public_id}/rights`.
-3. Review permission evidence and rights-holder/license details outside the API; only verify permissions that you have actually confirmed.
-4. `PATCH /api/admin/rights/{rights_id}/review` with `status=verified` plus accurate grant, expiry, territory and allowed-use fields.
-5. `PATCH /api/admin/submissions/{public_id}` with `action=approve` only after the rights record is verified and the preview/download assets can be promoted.
+1. `GET /api/admin/submissions?submission_status=pending` (and `info_requested` for resubmitted holds).
+2. Inspect full metadata, 120-second admin-signed private preview URL, rights records, and audit history via `GET /api/admin/submissions/{public_id}` (rights details returned only when caller holds `wallpapers:rights.read` or `rights:manage`).
+3. Confirm permission evidence outside/inside ticket documentation (`evidence_summary` / `permission_evidence_path`); never verify on `source_url` alone (`422 RIGHTS_EVIDENCE_REQUIRED`).
+4. `PATCH /api/admin/rights/{rights_id}/review` with `status=verified` (or `rejected` / `revoked` with explicit `revocation_reason`).
+5. `PATCH /api/admin/submissions/{public_id}` with:
+   - `action=approve` (requires verified rights; generates versioned `r-<hash>` preview/thumbnail paths with `cache_control="60"`),
+   - `action=request_info` (mandatory `reviewer_note`; keeps artwork hidden and staged upload intact), or
+   - `action=reject` (mandatory `reviewer_note`; removes staged upload object and marks `storage_cleanup_pending` on cleanup failure).
+6. Run `POST /api/admin/rights/cleanup-expired` periodically or via the dashboard to deactivate expired rights records and remove their public previews.
 
 ## 6. Admin setup
 
-Public registration always makes a regular user. After registering a trusted administrator, promote that exact account directly in PostgreSQL once:
+Public registration creates regular `user` accounts. Staff privileges use five roles (`owner`, `admin`, `sub_admin`, `support`, `user`), mandatory TOTP MFA enrollment for staff, and single-Owner governance (`stoicdot`). Granular permissions for `sub_admin` and user role/MFA resets are managed by the `owner` (with step-up MFA) via the dashboard/admin API rather than manual SQL promotion after initial bootstrap.
 
-```sql
-UPDATE users SET role = 'admin' WHERE email = 'YOUR_VERIFIED_ADMIN_EMAIL';
-```
+## 7. Catalog reality, readiness & operational limitations
 
-The `/api/admin` routes enforce role checks on the server. Changing a user's role or active state through the admin endpoint increments `token_version`, invalidating previous tokens.
-
-## 7. Operational limitations
-
+- **Current verified catalog state (`animewall_db`):** `1` verified non-test production artwork (`wall-8e2ed2a90eb14e20a4ffb7723f19f411`, "Riverside Spring", display-only `downloads_allowed=false`) plus `3` inactive/rejected test artifacts. Public Beta verified target (`8`) requires **7 additional genuinely verified artworks**.
+- **Demo showcase (`js/data.js`):** 23 external Unsplash demo preview items remain intentionally disabled from verified status (`ANIMEWALL_SHOW_DEMO_SHOWCASE = true`) with public modal license/download claims masked until the verified catalog reaches at least 8 published non-test artworks.
+- **Migration head:** `20261205_m8_rights_governance` (adds `info_requested` status and `evidence_summary`, `revoked_by`, `revoked_at`, `revocation_reason` on `wallpaper_rights`).
 - Newsletter requests are stored as `pending`; no mail is sent until an email-confirmation provider and unsubscribe flow are configured.
 - Download analytics count signed URL issuance, not a confirmed completed transfer.
-- View counters increment on `POST /api/wallpapers/{public_id}/views`; rate limiting should be added at the edge/API gateway before public launch.
-- This package does not alter the frontend. The UI must use the API contract in `api-contract.md`.
-- Production launch still requires HTTPS, automated database backups, Supabase bucket policies, rate limiting, monitoring, and a documented data retention policy.
+- Production launch still requires verified artwork intake (7 remaining artworks), HTTPS/Nginx edge termination, live Redis instance, automated PostgreSQL backups, and configured monitoring/email providers.

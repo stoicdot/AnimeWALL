@@ -29,8 +29,8 @@ def wallpaper_to_read(wallpaper: Wallpaper) -> WallpaperRead:
             content_type=asset.content_type,
             size_bytes=asset.size_bytes,
         ))
-    asset_by_variant = {asset.variant: asset for asset in assets}
-    best_image = asset_by_variant.get("preview") or asset_by_variant.get("original") or asset_by_variant.get("2k") or asset_by_variant.get("1080p")
+    asset_by_variant = {asset.variant: asset for asset in assets if asset.url}
+    best_image = asset_by_variant.get("preview") or asset_by_variant.get("thumbnail")
     thumb = asset_by_variant.get("thumbnail") or best_image
     preview = asset_by_variant.get("preview") or best_image
     return WallpaperRead(

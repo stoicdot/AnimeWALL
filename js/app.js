@@ -291,6 +291,10 @@
     modalSpecRatio: document.getElementById('modal-spec-ratio'),
     modalSpecArtist: document.getElementById('modal-spec-artist'),
     modalSpecFormat: document.getElementById('modal-spec-format'),
+    modalLicenseBox: document.getElementById('modal-license-box'),
+    modalLicenseValue: document.getElementById('modal-license-value'),
+    modalAttributionText: document.getElementById('modal-attribution-text'),
+    modalLicenseLink: document.getElementById('modal-license-link'),
     modalPaletteSwatches: document.getElementById('modal-palette-swatches'),
     modalDownloadResSelect: document.getElementById('modal-download-res-select'),
     modalDownloadBtn: document.getElementById('modal-download-btn'),
@@ -692,7 +696,7 @@
   function isSafeUrl(url) {
     if (typeof url !== 'string' || !url.trim()) return false;
     const trimmed = url.trim();
-    return trimmed.startsWith('https://') || trimmed.startsWith('http://') || trimmed.startsWith('/');
+    return trimmed.startsWith('https://') || trimmed.startsWith('http://') || (trimmed.startsWith('/') && !trimmed.startsWith('//'));
   }
 
   function isValidHexColor(hex) {
@@ -742,6 +746,10 @@
       colors: Array.isArray(raw.colors) ? raw.colors : [],
       description: raw.description || '',
       kanji: raw.kanji || '',
+      licenseName: isDemo ? '' : (raw.license_name || raw.licenseName || ''),
+      licenseUrl: isDemo ? '' : (raw.license_url || raw.licenseUrl || ''),
+      attributionText: isDemo ? '' : (raw.attribution_text || raw.attributionText || ''),
+      sourceUrl: isDemo ? '' : (raw.source_url || raw.sourceUrl || ''),
       format: format,
       fileSize: fileSize,
       assets: isDemo ? [] : (Array.isArray(raw.assets) ? raw.assets : []),
@@ -3212,6 +3220,29 @@
     DOM.modalSpecFormat.textContent = isDemo
       ? 'Visual Preview Only'
       : (wallpaper.fileSize ? `${wallpaper.format} • ${wallpaper.fileSize}` : (wallpaper.format || '—'));
+
+    // Attribution & Licensing (strictly verified on live items; masked on demo previews)
+    if (DOM.modalLicenseBox && DOM.modalLicenseValue && DOM.modalAttributionText && DOM.modalLicenseLink) {
+      if (isDemo) {
+        DOM.modalLicenseValue.textContent = 'Demo Preview Only';
+        DOM.modalAttributionText.textContent = 'Unverified visual placeholder. Attribution and downloadable rights apply only to verified live artworks.';
+        DOM.modalLicenseLink.style.display = 'none';
+        DOM.modalLicenseLink.removeAttribute('href');
+      } else {
+        DOM.modalLicenseValue.textContent = wallpaper.licenseName || 'Verified License';
+        const attribution = wallpaper.attributionText || (wallpaper.artist ? `Credit: ${wallpaper.artist}` : 'Verified creator attribution on file.');
+        DOM.modalAttributionText.textContent = attribution;
+        const safeLicenseHref = isSafeUrl(wallpaper.licenseUrl) ? wallpaper.licenseUrl : (isSafeUrl(wallpaper.sourceUrl) ? wallpaper.sourceUrl : '');
+        if (safeLicenseHref) {
+          DOM.modalLicenseLink.href = safeLicenseHref;
+          DOM.modalLicenseLink.textContent = isSafeUrl(wallpaper.licenseUrl) ? 'View License Terms' : 'View Artwork Source';
+          DOM.modalLicenseLink.style.display = 'inline-flex';
+        } else {
+          DOM.modalLicenseLink.style.display = 'none';
+          DOM.modalLicenseLink.removeAttribute('href');
+        }
+      }
+    }
 
     // Populate resolution variants strictly from live wallpaper.assets
     populateModalDownloadOptions(wallpaper, options);

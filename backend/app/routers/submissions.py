@@ -4,7 +4,6 @@ import logging
 from datetime import datetime, timezone
 from math import gcd
 from uuid import uuid4
-from uuid import uuid4
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,16 +32,16 @@ def _form_bool(value: object) -> bool:
     return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _parse_datetime(value: object) -> datetime | None:
+def _parse_datetime(value: object, *, field_label: str = "Grant date") -> datetime | None:
     raw = str(value or "").strip()
     if not raw:
         return None
     try:
         parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except ValueError:
-        raise APIError(422, "INVALID_GRANT_DATE", "Grant date must be a valid ISO date/time.") from None
+        raise APIError(422, "INVALID_GRANT_DATE", f"{field_label} must be a valid ISO date/time.") from None
     if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise APIError(422, "INVALID_GRANT_DATE", "Grant date must include a timezone.")
+        raise APIError(422, "INVALID_GRANT_DATE", f"{field_label} must include a timezone.")
     return parsed
 
 
@@ -54,6 +53,7 @@ def _parse_datetime(value: object) -> datetime | None:
         "license_name": {"type": "string"}, "license_url": {"type": "string", "format": "uri"}, "source_url": {"type": "string", "format": "uri"},
         "rights_holder_name": {"type": "string"}, "public_display_allowed": {"type": "boolean"}, "downloads_allowed": {"type": "boolean"}, "commercial_use_allowed": {"type": "boolean"}, "modifications_allowed": {"type": "boolean"}, "attribution_required": {"type": "boolean"}, "required_credit": {"type": "string"}, "territory_details": {"type": "string"},
         "territory_scope": {"type": "string", "enum": ["worldwide", "restricted", "unknown"]}, "granted_at": {"type": "string", "format": "date-time"},
+        "expires_at": {"type": "string", "format": "date-time"}, "evidence_summary": {"type": "string"},
         "tags": {"type": "string", "description": "Comma-separated tags"}
     }}}}}},
 )
@@ -134,13 +134,18 @@ async def create_submission(request: Request, session: AsyncSession = Depends(ge
     territory_scope = str(form.get("territory_scope", "unknown")).strip().lower()
     if territory_scope not in {"worldwide", "restricted", "unknown"}:
         raise APIError(422, "INVALID_TERRITORY_SCOPE", "territory_scope must be worldwide, restricted or unknown.")
-    granted_at = _parse_datetime(form.get("granted_at"))
+    granted_at = _parse_datetime(form.get("granted_at"), field_label="Grant date")
+    expires_at = _parse_datetime(form.get("expires_at"), field_label="Expiry date")
+    if granted_at and expires_at and expires_at <= granted_at:
+        raise APIError(422, "INVALID_EXPIRY_DATE", "Expiry date must be later than grant date.")
+    evidence_summary = str(form.get("evidence_summary", "")).strip()[:2000] or None
     public_display_allowed = _form_bool(form.get("public_display_allowed"))
     downloads_allowed = _form_bool(form.get("downloads_allowed"))
     commercial_use_allowed = _form_bool(form.get("commercial_use_allowed"))
     modifications_allowed = _form_bool(form.get("modifications_allowed"))
     attribution_required = _form_bool(form.get("attribution_required", "true"))
-    required_credit = str(form.get("required_credit", "")).strip() or None
+    required_credit = str(form.get("required_credit", "")).strip() or metadata_payload.attribution_text
+    effective_attribution_text = metadata_payload.attribution_text or required_credit
     territory_details = str(form.get("territory_details", "")).strip() or None
     public_id = f"wall-{uuid4().hex}"
     object_path = f"{current_user.id}/{public_id}/original.webp"
@@ -164,7 +169,7 @@ async def create_submission(request: Request, session: AsyncSession = Depends(ge
         aspect_ratio=aspect_ratio, resolution_label=resolution_label,
         orientation=orientation, license_name=license_name,
         license_url=str(metadata_payload.license_url) if metadata_payload.license_url else None,
-        attribution_text=metadata_payload.attribution_text,
+        attribution_text=effective_attribution_text,
         source_url=str(metadata_payload.source_url) if metadata_payload.source_url else None,
         tags=metadata_payload.tags, colors=metadata_payload.colors, rights_verified=False, is_active=False,
         submission_status="pending",
@@ -187,7 +192,9 @@ async def create_submission(request: Request, session: AsyncSession = Depends(ge
         required_credit=required_credit,
         territory_scope=territory_scope,
         territory_details=territory_details,
+        evidence_summary=evidence_summary,
         granted_at=granted_at,
+        expires_at=expires_at,
         status="pending", submitted_by=current_user.id,
     ))
     try:
@@ -209,9 +216,26 @@ async def create_submission(request: Request, session: AsyncSession = Depends(ge
 @router.get("/me", summary="List my wallpaper submissions")
 async def list_my_submissions(session: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)) -> dict[str, object]:
     rows = (await session.scalars(
-        select(Wallpaper).options(selectinload(Wallpaper.assets), selectinload(Wallpaper.category)).where(Wallpaper.created_by == current_user.id, Wallpaper.deleted_at.is_(None)).order_by(Wallpaper.created_at.desc())
+        select(Wallpaper)
+        .options(
+            selectinload(Wallpaper.assets),
+            selectinload(Wallpaper.category),
+            selectinload(Wallpaper.rights_records),
+        )
+        .where(Wallpaper.created_by == current_user.id, Wallpaper.deleted_at.is_(None))
+        .order_by(Wallpaper.created_at.desc())
     )).all()
-    return {"data": [
-        {"wallpaper": wallpaper_to_read(row), "submission_status": row.submission_status, "moderation_notes": row.moderation_notes}
-        for row in rows
-    ], "total": len(rows)}
+    items = []
+    for row in rows:
+        rights = list(getattr(row, "rights_records", []) or [])
+        revocation_reasons = [r.revocation_reason for r in rights if getattr(r, "revocation_reason", None)]
+        items.append({
+            "wallpaper": wallpaper_to_read(row),
+            "submission_status": row.submission_status,
+            "moderation_notes": row.moderation_notes,
+            "moderated_at": row.moderated_at.isoformat() if row.moderated_at else None,
+            "rights_verified": bool(getattr(row, "rights_verified", False)),
+            "rights_statuses": [r.status for r in rights],
+            "revocation_reason": revocation_reasons[0] if revocation_reasons else None,
+        })
+    return {"data": items, "total": len(items)}

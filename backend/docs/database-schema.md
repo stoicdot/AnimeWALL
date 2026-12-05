@@ -252,3 +252,9 @@ The current UI contains a newsletter form, but no email delivery provider has be
 - Seed category/collection metadata with idempotent migrations or a repeatable seed command.
 - Do not automatically import the current 24 wallpaper URLs as production content. The supplied dataset does not contain per-image licensing evidence. Import wallpapers only after the owner verifies rights/permissions and storage assets are uploaded.
 - Preserve `wall-1`…`wall-24` as public IDs only for records that are legitimately imported.
+
+## 16. Milestone 8 Rights Governance Schema Additions (`20261205_m8_rights_governance`)
+
+- `wallpapers.submission_status`: check constraint `ck_wallpapers_valid_submission_status` allows `('pending', 'info_requested', 'approved', 'rejected')`.
+- `wallpaper_rights`: includes `rights_type`, `rights_holder_name`, `license_name`, `license_url`, `source_url`, `permission_evidence_path`, `evidence_summary` (`TEXT`, nullable), `public_display_allowed`, `commercial_use_allowed`, `downloads_allowed`, `modifications_allowed`, `attribution_required`, `required_credit`, `territory_scope`, `granted_at`, `expires_at`, `status` (`pending`/`verified`/`rejected`/`revoked`), `reviewed_by`, `reviewed_at`, `review_notes`, `revoked_by` (`UUID` FK -> `users.id` ON DELETE SET NULL), `revoked_at` (`TIMESTAMPTZ`), and `revocation_reason` (`TEXT`).
+- `admin_audit_logs`: records `submission.approved`, `submission.rejected`, `submission.info_requested`, `rights.created`, `rights.verified`, `rights.rejected`, `rights.revoked`, and `rights.expired_cleanup` actions alongside RBAC and MFA governance events.

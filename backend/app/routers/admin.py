@@ -1,4 +1,5 @@
 """Administrator-only moderation and content management APIs."""
+from collections.abc import Sequence
 from datetime import datetime, timezone
 import hashlib
 import logging
@@ -40,10 +41,21 @@ from app.schemas.wallpaper import (
 )
 from app.services.collections import collection_to_read
 from app.services.mfa import reset_user_mfa
-from app.services.rights import evaluate_wallpaper_rights, public_wallpaper_rights_filters
+from app.services.rights import (
+    evaluate_wallpaper_rights,
+    public_wallpaper_rights_filters,
+    summarize_rights_expiry,
+)
 from app.services.serializers import wallpaper_to_read
 from app.services.image_validation import ImageValidationError, make_sanitized_variants
-from app.services.storage import StorageError, delete_image, download_image_bytes, upload_image
+from app.services.storage import (
+    StorageError,
+    create_signed_image_url,
+    delete_image,
+    download_image_bytes,
+    get_public_image_url,
+    upload_image,
+)
 from app.core.config import settings
 from app.services.permissions import (
     get_effective_permissions_for_user,
@@ -91,6 +103,8 @@ class SubmissionRead(BaseModel):
     moderation_notes: str | None = None
     submitted_by: UUID | None = None
     submitted_at: datetime
+    moderated_at: datetime | None = None
+    rights_summary: dict[str, object] | None = None
 
 
 class SubmissionListResponse(BaseModel):
@@ -140,6 +154,197 @@ async def _get_wallpaper_for_admin(session: AsyncSession, public_id: str, *, rig
     if wallpaper is None:
         raise APIError(404, "WALLPAPER_NOT_FOUND", "The requested wallpaper does not exist.")
     return wallpaper
+
+
+def _record_governance_audit_log(
+    session: AsyncSession,
+    *,
+    actor: User,
+    target_user_id: UUID | None,
+    action: str,
+    before_state: dict[str, object],
+    after_state: dict[str, object],
+    reason: str | None = None,
+    request_id: str | None = None,
+) -> AdminAuditLog | None:
+    add_fn = getattr(session, "add", None)
+    if not callable(add_fn):
+        return None
+    entry = AdminAuditLog(
+        actor_user_id=getattr(actor, "id", None),
+        actor_role=str(getattr(actor, "role", "admin")),
+        target_user_id=target_user_id,
+        action=action,
+        request_id=(request_id or "")[:64] or None,
+        before_state=before_state,
+        after_state=after_state,
+        reason=reason,
+    )
+    add_fn(entry)
+    return entry
+
+
+def _serialize_rights_record(record: WallpaperRights, *, now: datetime | None = None) -> dict[str, object]:
+    is_expired, expiry_status = summarize_rights_expiry(getattr(record, "expires_at", None), now=now)
+    reviewed_by = getattr(record, "reviewed_by", None)
+    revoked_by = getattr(record, "revoked_by", None)
+    revoked_at = getattr(record, "revoked_at", None)
+    return {
+        "id": str(record.id),
+        "rights_type": record.rights_type,
+        "rights_holder_name": record.rights_holder_name,
+        "license_name": record.license_name,
+        "license_url": record.license_url,
+        "source_url": record.source_url,
+        "evidence_summary": getattr(record, "evidence_summary", None),
+        "has_permission_evidence": bool(
+            getattr(record, "permission_evidence_path", None)
+            or getattr(record, "evidence_summary", None)
+        ),
+        "has_evidence_file": bool(getattr(record, "permission_evidence_path", None)),
+        "public_display_allowed": record.public_display_allowed,
+        "commercial_use_allowed": record.commercial_use_allowed,
+        "downloads_allowed": record.downloads_allowed,
+        "modifications_allowed": record.modifications_allowed,
+        "attribution_required": record.attribution_required,
+        "required_credit": record.required_credit,
+        "territory_scope": record.territory_scope,
+        "territory_details": record.territory_details,
+        "granted_at": record.granted_at.isoformat() if record.granted_at else None,
+        "expires_at": record.expires_at.isoformat() if record.expires_at else None,
+        "is_expired": is_expired,
+        "expiry_status": expiry_status,
+        "status": record.status,
+        "review_notes": record.review_notes,
+        "reviewed_by": str(reviewed_by) if reviewed_by else None,
+        "reviewed_at": record.reviewed_at.isoformat() if record.reviewed_at else None,
+        "revoked_by": str(revoked_by) if revoked_by else None,
+        "revoked_at": revoked_at.isoformat() if revoked_at else None,
+        "revocation_reason": getattr(record, "revocation_reason", None),
+    }
+
+
+def _summarize_rights_for_submission(wallpaper: Wallpaper, *, now: datetime | None = None) -> dict[str, object]:
+    records = list(getattr(wallpaper, "rights_records", []) or [])
+    display_decision = evaluate_wallpaper_rights(records, {"artwork"}, purpose="display", now=now)
+    download_decision = evaluate_wallpaper_rights(records, {"artwork"}, purpose="download", now=now)
+    statuses = [str(r.status) for r in records]
+    expiries = [r.expires_at for r in records if getattr(r, "expires_at", None) is not None]
+    earliest = min(expiries) if expiries else None
+    is_expired, expiry_status = summarize_rights_expiry(earliest, now=now)
+    has_evidence = any(
+        bool(getattr(r, "permission_evidence_path", None) or getattr(r, "evidence_summary", None))
+        for r in records
+    )
+    return {
+        "rights_count": len(records),
+        "rights_statuses": statuses,
+        "display_allowed": display_decision.allowed,
+        "download_allowed": download_decision.allowed,
+        "blocking_reasons": list(display_decision.reasons),
+        "has_revoked": any(s == "revoked" for s in statuses),
+        "is_expired": is_expired,
+        "expiry_status": expiry_status,
+        "earliest_expiry": earliest.isoformat() if earliest else None,
+        "has_evidence": has_evidence,
+    }
+
+
+async def _load_artwork_audit_history(
+    session: AsyncSession,
+    *,
+    public_id: str,
+    rights_ids: Sequence[str] = (),
+    limit: int = 25,
+) -> list[dict[str, object]]:
+    scalars_fn = getattr(session, "scalars", None)
+    if not callable(scalars_fn):
+        return []
+    try:
+        recent = (
+            await scalars_fn(
+                select(AdminAuditLog)
+                .where(
+                    AdminAuditLog.action.like("rights.%")
+                    | AdminAuditLog.action.like("submission.%")
+                )
+                .order_by(AdminAuditLog.created_at.desc())
+                .limit(200)
+            )
+        ).all()
+    except Exception:
+        return []
+
+    rights_id_set = set(rights_ids)
+    matched: list[dict[str, object]] = []
+    for log in recent:
+        if not isinstance(log, AdminAuditLog):
+            continue
+        before = log.before_state or {}
+        after = log.after_state or {}
+        touched_ids = {
+            str(before.get("wallpaper_public_id") or ""),
+            str(after.get("wallpaper_public_id") or ""),
+        }
+        touched_rights = {
+            str(before.get("rights_record_id") or ""),
+            str(after.get("rights_record_id") or ""),
+        }
+        deactivated_list = set(after.get("deactivated_public_ids") or ())
+        if (
+            public_id in touched_ids
+            or public_id in deactivated_list
+            or bool(rights_id_set & touched_rights)
+        ):
+            matched.append({
+                "id": str(log.id),
+                "action": log.action,
+                "actor_user_id": str(log.actor_user_id) if log.actor_user_id else None,
+                "actor_role": log.actor_role,
+                "before_state": before,
+                "after_state": after,
+                "reason": log.reason,
+                "created_at": log.created_at.isoformat() if log.created_at else None,
+            })
+            if len(matched) >= limit:
+                break
+    return matched
+
+
+async def _build_admin_preview_url(wallpaper: Wallpaper) -> str | None:
+    assets = list(getattr(wallpaper, "assets", []) or [])
+    public_preview = next(
+        (
+            asset for asset in assets
+            if asset.variant in {"preview", "thumbnail"}
+            and asset.bucket == settings.supabase_previews_bucket
+        ),
+        None,
+    )
+    if public_preview is not None:
+        return get_public_image_url(
+            bucket=public_preview.bucket,
+            object_path=public_preview.object_path,
+        )
+
+    private_asset = next(
+        (
+            asset for asset in assets
+            if asset.bucket in {settings.supabase_submission_bucket, settings.supabase_originals_bucket}
+            and asset.variant == "original"
+        ),
+        None,
+    )
+    if private_asset is None:
+        return None
+    try:
+        return await create_signed_image_url(
+            bucket=private_asset.bucket,
+            object_path=private_asset.object_path,
+            expires_in=120,
+        )
+    except StorageError:
+        return None
 
 
 def _require_display_rights(wallpaper: Wallpaper) -> None:
@@ -670,7 +875,7 @@ async def dashboard(session: AsyncSession = Depends(get_db), _: User = Depends(r
 
 @router.get("/submissions", response_model=SubmissionListResponse, summary="List wallpaper submissions")
 async def list_submissions(
-    submission_status: str = Query(default="pending", pattern=r"^(pending|approved|rejected|all)$"),
+    submission_status: str = Query(default="pending", pattern=r"^(pending|info_requested|approved|rejected|all)$"),
     page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100),
     session: AsyncSession = Depends(get_db), _: User = Depends(require_permission("submissions:read")),
 ) -> SubmissionListResponse:
@@ -678,24 +883,104 @@ async def list_submissions(
     if submission_status != "all":
         filters.append(Wallpaper.submission_status == submission_status)
     total = await session.scalar(select(func.count(Wallpaper.id)).where(*filters)) or 0
-    stmt = select(Wallpaper).options(selectinload(Wallpaper.assets), selectinload(Wallpaper.category)).where(*filters).order_by(Wallpaper.created_at.desc()).limit(page_size).offset((page - 1) * page_size)
+    stmt = (
+        select(Wallpaper)
+        .options(
+            selectinload(Wallpaper.assets),
+            selectinload(Wallpaper.category),
+            selectinload(Wallpaper.rights_records),
+        )
+        .where(*filters)
+        .order_by(Wallpaper.created_at.desc())
+        .limit(page_size)
+        .offset((page - 1) * page_size)
+    )
     rows = (await session.scalars(stmt)).all()
-    data = [SubmissionRead(
-        wallpaper=wallpaper_to_read(row), submission_status=row.submission_status,
-        moderation_notes=row.moderation_notes, submitted_by=row.created_by,
-        submitted_at=row.created_at,
-    ) for row in rows]
+    data = [
+        SubmissionRead(
+            wallpaper=wallpaper_to_read(row),
+            submission_status=row.submission_status,
+            moderation_notes=row.moderation_notes,
+            submitted_by=row.created_by,
+            submitted_at=row.created_at,
+            moderated_at=getattr(row, "moderated_at", None),
+            rights_summary=_summarize_rights_for_submission(row),
+        )
+        for row in rows
+    ]
     return SubmissionListResponse(data=data, total=total, page=page, page_size=page_size)
 
 
-@router.patch("/submissions/{public_id}", response_model=MessageResponse, summary="Approve or reject a wallpaper submission")
+@router.get("/submissions/{public_id}", response_model=MessageResponse, summary="Inspect full submission detail, preview, rights, and audit history")
+async def get_submission_detail(
+    request: Request,
+    public_id: str,
+    session: AsyncSession = Depends(get_db),
+    staff: User = Depends(require_permission("submissions:read")),
+) -> MessageResponse:
+    wallpaper = await _get_wallpaper_for_admin(session, public_id, rights=True)
+    effective = getattr(request.state, "effective_permissions", None)
+    if effective is None:
+        effective = await get_effective_permissions_for_user(session, staff)
+    can_view_rights = ("wallpapers:rights.read" in effective) or ("rights:manage" in effective)
+
+    rights_ids = [str(r.id) for r in (wallpaper.rights_records or ())]
+    admin_preview_url = await _build_admin_preview_url(wallpaper)
+    audit_history = await _load_artwork_audit_history(
+        session,
+        public_id=wallpaper.public_id,
+        rights_ids=rights_ids,
+    )
+    assets_meta = [
+        {
+            "variant": asset.variant,
+            "bucket": asset.bucket,
+            "width": asset.width,
+            "height": asset.height,
+            "content_type": asset.content_type,
+            "size_bytes": asset.size_bytes,
+            "has_checksum": bool(getattr(asset, "checksum_sha256", None)),
+            "is_private": asset.bucket != settings.supabase_previews_bucket,
+        }
+        for asset in (wallpaper.assets or ())
+    ]
+    return MessageResponse(
+        data={
+            "wallpaper": wallpaper_to_read(wallpaper).model_dump(mode="json"),
+            "submission_status": wallpaper.submission_status,
+            "is_active": bool(wallpaper.is_active),
+            "rights_verified": bool(wallpaper.rights_verified),
+            "moderation_notes": wallpaper.moderation_notes,
+            "moderated_by": str(wallpaper.moderated_by) if wallpaper.moderated_by else None,
+            "moderated_at": wallpaper.moderated_at.isoformat() if wallpaper.moderated_at else None,
+            "submitted_by": str(wallpaper.created_by) if wallpaper.created_by else None,
+            "submitted_at": wallpaper.created_at.isoformat() if wallpaper.created_at else None,
+            "storage_cleanup_pending": bool(getattr(wallpaper, "storage_cleanup_pending", False)),
+            "admin_preview_url": admin_preview_url,
+            "assets_metadata": assets_meta,
+            "rights_summary": _summarize_rights_for_submission(wallpaper),
+            "rights_records": (
+                [_serialize_rights_record(r) for r in (wallpaper.rights_records or ())]
+                if can_view_rights
+                else []
+            ),
+            "audit_history": audit_history,
+        }
+    )
+
+
+@router.patch("/submissions/{public_id}", response_model=MessageResponse, summary="Approve, reject, or request info on a wallpaper submission")
 async def moderate_submission(
     public_id: str, payload: ModerationRequest,
     session: AsyncSession = Depends(get_db), admin: User = Depends(require_permission("submissions:moderate")),
+    request: Request = None,  # type: ignore[assignment]
 ) -> MessageResponse:
     wallpaper = await _get_wallpaper_for_admin(session, public_id, rights=True)
-    if wallpaper.submission_status != "pending":
-        raise APIError(409, "SUBMISSION_ALREADY_REVIEWED", "This submission is no longer pending.")
+    if wallpaper.submission_status not in {"pending", "info_requested"}:
+        raise APIError(409, "SUBMISSION_ALREADY_REVIEWED", "This submission is no longer awaiting review.")
+    before_status = str(wallpaper.submission_status)
+    before_active = bool(wallpaper.is_active)
+    before_verified = bool(wallpaper.rights_verified)
     old_staging_path = None
     promoted_objects: list[tuple[str, str]] = []
     if payload.action == "approve":
@@ -708,11 +993,19 @@ async def moderate_submission(
             wallpaper.rights_verified = True
             wallpaper.is_active = True
             wallpaper.submission_status = "approved"
+            audit_action = "submission.approved"
+        elif payload.action == "request_info":
+            wallpaper.rights_verified = False
+            wallpaper.is_active = False
+            wallpaper.is_featured = False
+            wallpaper.submission_status = "info_requested"
+            audit_action = "submission.info_requested"
         else:
             wallpaper.rights_verified = False
             wallpaper.is_active = False
             wallpaper.is_featured = False
             wallpaper.submission_status = "rejected"
+            audit_action = "submission.rejected"
             for record in wallpaper.rights_records:
                 if record.status == "pending":
                     record.status = "rejected"
@@ -723,6 +1016,26 @@ async def moderate_submission(
         wallpaper.moderated_by = admin.id
         wallpaper.moderated_at = moderated_at
         wallpaper.moderation_notes = payload.reviewer_note
+        _record_governance_audit_log(
+            session,
+            actor=admin,
+            target_user_id=getattr(wallpaper, "created_by", None),
+            action=audit_action,
+            before_state={
+                "wallpaper_public_id": public_id,
+                "submission_status": before_status,
+                "is_active": before_active,
+                "rights_verified": before_verified,
+            },
+            after_state={
+                "wallpaper_public_id": public_id,
+                "submission_status": wallpaper.submission_status,
+                "is_active": bool(wallpaper.is_active),
+                "rights_verified": bool(wallpaper.rights_verified),
+            },
+            reason=payload.reviewer_note,
+            request_id=request.headers.get("X-Request-Id") if request is not None else None,
+        )
         await session.commit()
     except Exception:
         await session.rollback()
@@ -870,7 +1183,10 @@ async def cleanup_deleted_wallpaper_storage(public_id: str, session: AsyncSessio
 
 
 @router.post("/wallpapers/{public_id}/rights", response_model=MessageResponse, status_code=201, summary="Attach a rights record for admin review")
-async def add_rights_record(public_id: str, payload: RightsRecordCreate, session: AsyncSession = Depends(get_db), admin: User = Depends(require_permission("rights:manage"))) -> MessageResponse:
+async def add_rights_record(
+    public_id: str, payload: RightsRecordCreate, session: AsyncSession = Depends(get_db), admin: User = Depends(require_permission("rights:manage")),
+    request: Request = None,  # type: ignore[assignment]
+) -> MessageResponse:
     wallpaper = await _get_wallpaper_for_admin(session, public_id)
     record = WallpaperRights(
         wallpaper_id=wallpaper.id, rights_type=payload.rights_type,
@@ -878,6 +1194,7 @@ async def add_rights_record(public_id: str, payload: RightsRecordCreate, session
         license_url=str(payload.license_url) if payload.license_url else None,
         source_url=str(payload.source_url) if payload.source_url else None,
         permission_evidence_path=payload.permission_evidence_path,
+        evidence_summary=payload.evidence_summary,
         public_display_allowed=payload.public_display_allowed,
         commercial_use_allowed=payload.commercial_use_allowed,
         downloads_allowed=payload.downloads_allowed,
@@ -888,6 +1205,22 @@ async def add_rights_record(public_id: str, payload: RightsRecordCreate, session
         status="pending", submitted_by=admin.id,
     )
     session.add(record)
+    await session.flush()
+    _record_governance_audit_log(
+        session,
+        actor=admin,
+        target_user_id=getattr(wallpaper, "created_by", None),
+        action="rights.created",
+        before_state={"wallpaper_public_id": public_id},
+        after_state={
+            "wallpaper_public_id": public_id,
+            "rights_record_id": str(record.id),
+            "rights_type": record.rights_type,
+            "status": record.status,
+        },
+        reason=payload.evidence_summary or "Rights record attached for review",
+        request_id=request.headers.get("X-Request-Id") if request is not None else None,
+    )
     await session.commit()
     return MessageResponse(data={"rights_record_id": str(record.id), "status": record.status})
 
@@ -895,42 +1228,82 @@ async def add_rights_record(public_id: str, payload: RightsRecordCreate, session
 @router.get("/wallpapers/{public_id}/rights", response_model=MessageResponse, summary="Inspect rights and licensing records for a wallpaper")
 async def list_wallpaper_rights(public_id: str, session: AsyncSession = Depends(get_db), _: User = Depends(require_permission("wallpapers:rights.read"))) -> MessageResponse:
     wallpaper = await _get_wallpaper_for_admin(session, public_id, rights=True)
-    records = []
-    for record in wallpaper.rights_records:
-        records.append({
-            "id": str(record.id), "rights_type": record.rights_type,
-            "rights_holder_name": record.rights_holder_name, "license_name": record.license_name,
-            "license_url": record.license_url, "source_url": record.source_url,
-            "has_permission_evidence": bool(record.permission_evidence_path),
-            "public_display_allowed": record.public_display_allowed,
-            "commercial_use_allowed": record.commercial_use_allowed,
-            "downloads_allowed": record.downloads_allowed,
-            "modifications_allowed": record.modifications_allowed,
-            "attribution_required": record.attribution_required,
-            "required_credit": record.required_credit,
-            "territory_scope": record.territory_scope,
-            "territory_details": record.territory_details,
-            "granted_at": record.granted_at.isoformat() if record.granted_at else None,
-            "expires_at": record.expires_at.isoformat() if record.expires_at else None,
-            "status": record.status, "review_notes": record.review_notes,
-            "reviewed_at": record.reviewed_at.isoformat() if record.reviewed_at else None,
-        })
-    return MessageResponse(data={"public_id": public_id, "rights_records": records})
+    records = [_serialize_rights_record(record) for record in wallpaper.rights_records]
+    audit_history = await _load_artwork_audit_history(
+        session,
+        public_id=public_id,
+        rights_ids=[str(r.id) for r in wallpaper.rights_records],
+    )
+    return MessageResponse(data={
+        "public_id": public_id,
+        "rights_summary": _summarize_rights_for_submission(wallpaper),
+        "rights_records": records,
+        "audit_history": audit_history,
+    })
 
 
 @router.patch("/rights/{rights_id}/review", response_model=MessageResponse, summary="Review a rights record")
-async def review_rights_record(rights_id: UUID, payload: RightsReviewRequest, session: AsyncSession = Depends(get_db), admin: User = Depends(require_permission("rights:manage"))) -> MessageResponse:
+async def review_rights_record(
+    rights_id: UUID, payload: RightsReviewRequest, session: AsyncSession = Depends(get_db), admin: User = Depends(require_permission("rights:manage")),
+    request: Request = None,  # type: ignore[assignment]
+) -> MessageResponse:
     record = await session.get(WallpaperRights, rights_id)
     if record is None:
         raise APIError(404, "RIGHTS_RECORD_NOT_FOUND", "The requested rights record does not exist.")
-    updates = payload.model_dump(exclude_unset=True, exclude={"status", "review_notes"})
+    before_status = str(record.status)
+    updates = payload.model_dump(exclude_unset=True, exclude={"status", "review_notes", "revocation_reason"})
     for key, value in updates.items():
-        if value is not None or key in {"required_credit", "territory_details"}:
+        if key in {"license_url", "source_url"} and value is not None:
+            value = str(value)
+        if value is not None or key in {"required_credit", "territory_details", "evidence_summary", "license_url", "source_url"}:
             setattr(record, key, value)
+
+    now = datetime.now(timezone.utc)
+    if payload.status == "verified":
+        # Ordinary source_url or brief notes alone are not accepted as proof of distribution rights.
+        has_documented_evidence = bool(
+            (getattr(record, "permission_evidence_path", None) and str(record.permission_evidence_path).strip())
+            or (getattr(record, "evidence_summary", None) and str(record.evidence_summary).strip())
+        )
+        if not has_documented_evidence:
+            raise APIError(
+                422,
+                "RIGHTS_EVIDENCE_REQUIRED",
+                "Documented permission evidence file or evidence_summary is required before verifying rights (a source URL alone is not proof).",
+            )
+        if getattr(record, "granted_at", None) is None:
+            raise APIError(
+                422,
+                "RIGHTS_GRANT_DATE_REQUIRED",
+                "granted_at timestamp is required before verifying rights.",
+            )
+        if getattr(record, "attribution_required", False) and not (
+            getattr(record, "required_credit", None) and str(record.required_credit).strip()
+        ):
+            raise APIError(
+                422,
+                "RIGHTS_ATTRIBUTION_REQUIRED",
+                "required_credit must be populated when attribution_required is enabled.",
+            )
+        record.revoked_by = None
+        record.revoked_at = None
+        record.revocation_reason = None
+    elif payload.status == "revoked":
+        record.revoked_by = admin.id
+        record.revoked_at = now
+        record.revocation_reason = (
+            (payload.revocation_reason or "").strip()
+            or (payload.review_notes or "").strip()
+            or None
+        )
+
     record.status = payload.status
-    record.review_notes = payload.review_notes
+    if payload.review_notes is not None:
+        record.review_notes = payload.review_notes
+    elif payload.status == "revoked" and getattr(record, "revocation_reason", None) and not getattr(record, "review_notes", None):
+        record.review_notes = record.revocation_reason
     record.reviewed_by = admin.id
-    record.reviewed_at = datetime.now(timezone.utc)
+    record.reviewed_at = now
     await session.flush()
 
     wallpaper = await session.scalar(
@@ -941,16 +1314,51 @@ async def review_rights_record(rights_id: UUID, payload: RightsReviewRequest, se
     removed_previews: list[str] = []
     failed_previews: list[str] = []
     if wallpaper is not None:
-        display_decision = evaluate_wallpaper_rights(wallpaper.rights_records, {"artwork"}, purpose="display")
+        if (
+            payload.status == "verified"
+            and getattr(record, "rights_type", None) == "artwork"
+            and getattr(record, "required_credit", None)
+            and (not getattr(wallpaper, "attribution_text", None) or payload.required_credit is not None)
+        ):
+            wallpaper.attribution_text = record.required_credit
+        display_decision = evaluate_wallpaper_rights(wallpaper.rights_records, {"artwork"}, purpose="display", now=now)
         if not display_decision.allowed:
             wallpaper.rights_verified = False
             wallpaper.is_active = False
             wallpaper.is_featured = False
-            if payload.status == "rejected" and wallpaper.submission_status == "pending":
+            if payload.status == "rejected" and wallpaper.submission_status in {"pending", "info_requested"}:
                 wallpaper.submission_status = "rejected"
             wallpaper.moderated_by = admin.id
-            wallpaper.moderated_at = datetime.now(timezone.utc)
+            wallpaper.moderated_at = now
             removed_previews, failed_previews = await _remove_public_preview_assets(session, wallpaper)
+
+    audit_action = {
+        "verified": "rights.verified",
+        "rejected": "rights.rejected",
+        "revoked": "rights.revoked",
+    }[payload.status]
+    _record_governance_audit_log(
+        session,
+        actor=admin,
+        target_user_id=getattr(wallpaper, "created_by", None) if wallpaper is not None else None,
+        action=audit_action,
+        before_state={
+            "rights_record_id": str(rights_id),
+            "wallpaper_public_id": wallpaper.public_id if wallpaper else None,
+            "status": before_status,
+        },
+        after_state={
+            "rights_record_id": str(rights_id),
+            "wallpaper_public_id": wallpaper.public_id if wallpaper else None,
+            "status": record.status,
+            "wallpaper_active": bool(wallpaper.is_active) if wallpaper else None,
+            "rights_verified": bool(wallpaper.rights_verified) if wallpaper else None,
+            "public_previews_removed": removed_previews,
+            "storage_cleanup_pending": bool(getattr(wallpaper, "storage_cleanup_pending", False)) if wallpaper else False,
+        },
+        reason=(getattr(record, "revocation_reason", None) or payload.review_notes or getattr(record, "evidence_summary", None)),
+        request_id=request.headers.get("X-Request-Id") if request is not None else None,
+    )
 
     await session.commit()
     return MessageResponse(data={
@@ -959,6 +1367,8 @@ async def review_rights_record(rights_id: UUID, payload: RightsReviewRequest, se
         "wallpaper_public_id": wallpaper.public_id if wallpaper else None,
         "wallpaper_active": wallpaper.is_active if wallpaper else None,
         "rights_verified": wallpaper.rights_verified if wallpaper else None,
+        "revoked_at": record.revoked_at.isoformat() if getattr(record, "revoked_at", None) else None,
+        "revocation_reason": getattr(record, "revocation_reason", None),
         "public_previews_removed": removed_previews,
         "failed_preview_removals": failed_previews,
         "storage_cleanup_pending": wallpaper.storage_cleanup_pending if wallpaper else False,
@@ -966,7 +1376,11 @@ async def review_rights_record(rights_id: UUID, payload: RightsReviewRequest, se
 
 
 @router.post("/rights/cleanup-expired", response_model=MessageResponse, summary="Deactivate expired wallpapers and remove their public previews")
-async def cleanup_expired_rights_wallpapers(session: AsyncSession = Depends(get_db), admin: User = Depends(require_permission("rights:manage"))) -> MessageResponse:
+async def cleanup_expired_rights_wallpapers(
+    session: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_permission("rights:manage")),
+    request: Request = None,  # type: ignore[assignment]
+) -> MessageResponse:
     stmt = (
         select(Wallpaper)
         .options(selectinload(Wallpaper.assets), selectinload(Wallpaper.rights_records))
@@ -979,19 +1393,36 @@ async def cleanup_expired_rights_wallpapers(session: AsyncSession = Depends(get_
     deactivated: list[str] = []
     previews_removed_total = 0
     cleanup_failures: list[str] = []
+    now = datetime.now(timezone.utc)
     for wallpaper in candidates:
-        decision = evaluate_wallpaper_rights(wallpaper.rights_records, {"artwork"}, purpose="display")
+        decision = evaluate_wallpaper_rights(wallpaper.rights_records, {"artwork"}, purpose="display", now=now)
         if not decision.allowed:
             wallpaper.rights_verified = False
             wallpaper.is_active = False
             wallpaper.is_featured = False
             wallpaper.moderated_by = admin.id
-            wallpaper.moderated_at = datetime.now(timezone.utc)
+            wallpaper.moderated_at = now
             removed, failed = await _remove_public_preview_assets(session, wallpaper)
             previews_removed_total += len(removed)
             if failed:
                 cleanup_failures.append(wallpaper.public_id)
             deactivated.append(wallpaper.public_id)
+    if deactivated:
+        _record_governance_audit_log(
+            session,
+            actor=admin,
+            target_user_id=None,
+            action="rights.expired_cleanup",
+            before_state={"active_candidates_checked": len(candidates)},
+            after_state={
+                "deactivated_count": len(deactivated),
+                "deactivated_public_ids": deactivated,
+                "previews_removed_count": previews_removed_total,
+                "cleanup_pending_public_ids": cleanup_failures,
+            },
+            reason="Scheduled/manual expired rights deactivation cleanup",
+            request_id=request.headers.get("X-Request-Id") if request is not None else None,
+        )
     await session.commit()
     return MessageResponse(data={
         "deactivated_count": len(deactivated),

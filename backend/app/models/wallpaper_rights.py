@@ -94,6 +94,11 @@ class WallpaperRights(Base, TimestampMixin):
         nullable=True,
     )
 
+    evidence_summary: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
     public_display_allowed: Mapped[bool] = mapped_column(
         Boolean,
         default=False,
@@ -185,6 +190,22 @@ class WallpaperRights(Base, TimestampMixin):
         nullable=True,
     )
 
+    revoked_by: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    revocation_reason: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
     wallpaper: Mapped["Wallpaper"] = relationship(
         back_populates="rights_records",
     )
@@ -197,6 +218,10 @@ class WallpaperRights(Base, TimestampMixin):
     reviewer: Mapped["User | None"] = relationship(
         foreign_keys=[reviewed_by],
         back_populates="reviewed_rights_records",
+    )
+
+    revoker: Mapped["User | None"] = relationship(
+        foreign_keys=[revoked_by],
     )
 
     def __repr__(self) -> str:

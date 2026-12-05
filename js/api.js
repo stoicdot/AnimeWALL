@@ -262,9 +262,10 @@ const AnimeWallAPI = (function () {
       }
     }
 
-    // Build headers
+    // Build headers (FormData must let fetch set multipart boundary)
+    const isFormData = (typeof FormData !== 'undefined') && (body instanceof FormData);
     const headers = {};
-    if (body !== undefined) {
+    if (body !== undefined && !isFormData) {
       headers['Content-Type'] = 'application/json';
     }
     const upperMethod = String(method || 'GET').toUpperCase();
@@ -281,7 +282,7 @@ const AnimeWallAPI = (function () {
     const controller = (timeoutMs > 0 && typeof AbortController !== 'undefined') ? new AbortController() : null;
     const fetchOpts = { method: upperMethod, headers, credentials: 'include' };
     if (body !== undefined) {
-      fetchOpts.body = JSON.stringify(body);
+      fetchOpts.body = isFormData ? body : JSON.stringify(body);
     }
     if (controller) {
       fetchOpts.signal = controller.signal;
@@ -764,6 +765,21 @@ const AnimeWallAPI = (function () {
       });
       return res.data;
     },
+
+    /** GET /admin/submissions/{publicId} → artwork governance detail & audit history */
+    getSubmissionDetail: async function (publicId) {
+      const res = await request('GET', `/admin/submissions/${encodeURIComponent(publicId)}`, { auth: true });
+      return res.data;
+    },
+
+    /** POST /admin/wallpapers/{publicId}/rights → attach new rights record */
+    addRightsRecord: async function (publicId, payload) {
+      const res = await request('POST', `/admin/wallpapers/${encodeURIComponent(publicId)}/rights`, {
+        body: payload,
+        auth: true,
+      });
+      return res.data;
+    },
   };
 
   // --- Favorites ------------------------------------------------------------
@@ -789,6 +805,15 @@ const AnimeWallAPI = (function () {
 
   // --- Submissions ----------------------------------------------------------
   const submissions = {
+    /** POST /submissions → multipart artwork + rights submission */
+    create: async function (formData) {
+      return await request('POST', '/submissions', {
+        body: formData,
+        auth: true,
+        timeoutMs: 60000,
+      });
+    },
+
     /** GET /submissions/me → current user's submitted wallpapers */
     mySubmissions: async function () {
       const res = await request('GET', '/submissions/me', { auth: true });
