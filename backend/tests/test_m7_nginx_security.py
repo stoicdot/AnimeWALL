@@ -270,3 +270,30 @@ def test_nginx_sanitized_logging_excludes_query_strings_headers_and_bodies():
     assert "access_log /var/log/nginx/animewall.access.log animewall_sanitized;" in raw_template
     for forbidden in ("$request_body", "$http_authorization", "$http_cookie", "$args", "$query_string"):
         assert forbidden not in raw_template
+
+
+@pytest.mark.parametrize(
+    ("blocked_path", "expected_loc"),
+    [
+        ("/docs", r"~ ^/(docs|redoc|openapi\.json)$"),
+        ("/redoc", r"~ ^/(docs|redoc|openapi\.json)$"),
+        ("/openapi.json", r"~ ^/(docs|redoc|openapi\.json)$"),
+        ("/.env", r"~ /\.(?!well-known)"),
+        ("/.git/config", r"~ /\.(?!well-known)"),
+    ],
+)
+def test_nginx_blocks_internal_docs_and_dotfiles_with_404_and_security_headers(blocked_path: str, expected_loc: str):
+    _resolved, _http_body, server_prefix, locations = _load_https_server()
+    matched_loc, loc_body = _match_nginx_location(locations, blocked_path)
+    assert matched_loc == expected_loc
+    assert "return 404;" in loc_body
+
+    effective = _effective_headers_for_location(server_prefix, loc_body)
+    by_name = {name: (val, always) for name, val, always in effective}
+    for header in REQUIRED_SECURITY_HEADERS:
+        assert header in by_name
+        assert by_name[header][1] is True
+
+    # Allow /.well-known/ ACME challenges to pass through dotfile guard cleanly
+    well_known_loc, _ = _match_nginx_location(locations, "/.well-known/acme-challenge/test-token")
+    assert well_known_loc == "/"

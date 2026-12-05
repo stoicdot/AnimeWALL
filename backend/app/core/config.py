@@ -25,6 +25,14 @@ _INSECURE_SUPABASE_PLACEHOLDERS = (
     "changeme",
     "change_me",
 )
+_INSECURE_REDIS_PLACEHOLDERS = (
+    "your_redis",
+    "your-redis",
+    "replace_with",
+    "changeme",
+    "change_me",
+    "placeholder",
+)
 _DISALLOWED_PROD_CORS_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
 
 
@@ -294,8 +302,7 @@ class Settings(BaseSettings):
             raise ValueError("RATE_LIMIT_BACKEND='memory' is forbidden in production or staging; use Redis.")
         if self.rate_limit_fail_closed is False:
             raise ValueError("RATE_LIMIT_FAIL_CLOSED cannot be disabled in production or staging.")
-        if self.rate_limit_redis_url is None or not self.rate_limit_redis_url.get_secret_value().strip():
-            raise ValueError("RATE_LIMIT_REDIS_URL is mandatory in production and staging.")
+        validate_redis_url_for_env(self.rate_limit_redis_url, app_env=self.app_env)
         if self.https_enabled and self.hsts_max_age_seconds <= 0:
             raise ValueError("HSTS_MAX_AGE_SECONDS must be positive when HTTPS_ENABLED is true.")
         if self.cookie_secure is False:
@@ -426,11 +433,27 @@ def validate_supabase_settings(
         raise ValueError("SUPABASE_SERVICE_ROLE_KEY cannot use a placeholder or empty value in production or staging.")
 
 
+def validate_redis_url_for_env(redis_url: SecretStr | None, *, app_env: str) -> None:
+    """Require a non-placeholder redis:// or rediss:// URL in production and staging."""
+    if app_env not in {"production", "staging"}:
+        return
+    if redis_url is None or not redis_url.get_secret_value().strip():
+        raise ValueError("RATE_LIMIT_REDIS_URL is mandatory in production and staging.")
+    raw = redis_url.get_secret_value().strip()
+    lowered = raw.lower()
+    if any(marker in lowered for marker in _INSECURE_REDIS_PLACEHOLDERS):
+        raise ValueError("RATE_LIMIT_REDIS_URL cannot use a placeholder value in production or staging.")
+    parsed = urlsplit(raw)
+    if parsed.scheme not in {"redis", "rediss"} or not parsed.hostname:
+        raise ValueError("RATE_LIMIT_REDIS_URL must be a valid redis:// or rediss:// URL.")
+
+
 def validate_startup_security(app_settings: Settings) -> None:
     """Run startup security checks before serving HTTP traffic."""
     app_settings.validate_security_posture()
     validate_jwt_secret_for_env(app_settings.jwt_secret_key, app_env=app_settings.app_env)
     validate_mfa_encryption_key_for_env(app_settings.mfa_encryption_key, app_env=app_settings.app_env)
+    validate_redis_url_for_env(app_settings.rate_limit_redis_url, app_env=app_settings.app_env)
 
 
 def get_uvicorn_proxy_kwargs(app_settings: Settings) -> dict[str, Any]:

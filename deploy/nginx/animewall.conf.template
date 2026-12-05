@@ -122,6 +122,17 @@ server {
         include snippets/animewall-api-headers.conf;
     }
 
+    # Block unintentional exposure of API docs, OpenAPI schema, or hidden dotfiles (.env, .git)
+    location ~ ^/(docs|redoc|openapi\.json)$ {
+        include snippets/animewall-api-headers.conf;
+        return 404;
+    }
+
+    location ~ /\.(?!well-known) {
+        include snippets/animewall-frontend-headers.conf;
+        return 404;
+    }
+
     # Frontend SPA / entry document
     location / {
         include snippets/animewall-frontend-headers.conf;
