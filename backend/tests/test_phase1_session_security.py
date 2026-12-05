@@ -133,7 +133,13 @@ def test_nginx_csp_and_index_html_have_no_unsafe_eval_or_inline_handlers():
     inline_scripts = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", index_html, re.IGNORECASE)
     assert inline_scripts == []
 
-    nginx_conf = (REPO_ROOT / "deploy" / "nginx" / "animewall.conf.template").read_text(encoding="utf-8")
+    nginx_dir = REPO_ROOT / "deploy" / "nginx"
+    nginx_conf = "\n".join(
+        [
+            (nginx_dir / "animewall.conf.template").read_text(encoding="utf-8"),
+            *(p.read_text(encoding="utf-8") for p in sorted((nginx_dir / "snippets").glob("*.conf"))),
+        ]
+    )
     assert "Content-Security-Policy" in nginx_conf
     assert "script-src 'self';" in nginx_conf
     assert "'unsafe-eval'" not in nginx_conf

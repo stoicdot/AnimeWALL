@@ -157,8 +157,23 @@ async def test_reverse_proxy_forwarded_proto_and_production_headers():
         assert "strict-transport-security" not in res_untrusted.headers
 
 
+def _resolve_nginx_config(repo_root: Path) -> str:
+    nginx_dir = repo_root / "deploy" / "nginx"
+    raw = (nginx_dir / "animewall.conf.template").read_text(encoding="utf-8")
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("include snippets/") and stripped.endswith(";"):
+            rel_path = stripped[len("include ") : -1].strip()
+            snippet_text = (nginx_dir / rel_path).read_text(encoding="utf-8")
+            raw += "\n" + snippet_text
+    # Resolve nested includes one more level (e.g. frontend-headers -> security-headers)
+    for snippet in (nginx_dir / "snippets").glob("*.conf"):
+        raw += "\n" + snippet.read_text(encoding="utf-8")
+    return raw
+
+
 def test_nginx_template_and_frontend_config_wiring():
-    nginx_conf = (REPO_ROOT / "deploy" / "nginx" / "animewall.conf.template").read_text(encoding="utf-8")
+    nginx_conf = _resolve_nginx_config(REPO_ROOT)
     assert "return 301 https://$host$request_uri;" in nginx_conf
     assert "ssl_protocols TLSv1.2 TLSv1.3;" in nginx_conf
     assert "client_max_body_size 18m;" in nginx_conf
