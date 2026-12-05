@@ -31,6 +31,10 @@ BACKUP_FILENAME_RE = re.compile(r"^animewall_backup_(\d{8}T\d{6}Z)(?:_[a-zA-Z0-9
 CORE_REQUIRED_TABLES: tuple[str, ...] = (
     "alembic_version",
     "users",
+    "user_sessions",
+    "user_mfa_recovery_codes",
+    "user_permission_overrides",
+    "admin_audit_logs",
     "categories",
     "collections",
     "collection_wallpapers",
@@ -44,6 +48,10 @@ CORE_REQUIRED_TABLES: tuple[str, ...] = (
 
 REPRESENTATIVE_COUNT_TABLES: tuple[str, ...] = (
     "users",
+    "user_sessions",
+    "user_mfa_recovery_codes",
+    "user_permission_overrides",
+    "admin_audit_logs",
     "categories",
     "wallpapers",
     "wallpaper_assets",
@@ -446,20 +454,74 @@ def write_sha256_file(dump_path: Path, digest: str) -> Path:
     return sha_path
 
 
+_SCHEMA_TABLE_RE = re.compile(r"\bTABLE\s+(?:public\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\b")
+_DATA_TABLE_RE = re.compile(r"\bTABLE\s+DATA\s+(?:public\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\b")
+
+
 def parse_pg_restore_toc(toc_output: str) -> tuple[int, tuple[str, ...]]:
     """Inspect pg_restore --list output for entry count and restored public table names."""
     entries = [line.strip() for line in toc_output.splitlines() if line.strip() and not line.lstrip().startswith(";")]
     found_tables: list[str] = []
     seen: set[str] = set()
-    table_pattern = re.compile(r"\bTABLE\s+DATA\s+(?:public\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\b")
     for line in entries:
-        match = table_pattern.search(line)
+        match = _DATA_TABLE_RE.search(line)
         if match:
             table_name = match.group(1)
             if table_name not in seen:
                 seen.add(table_name)
                 found_tables.append(table_name)
     return len(entries), tuple(found_tables)
+
+
+def _validate_dump_file_header(dump_path: Path, *, check_signature: bool = True) -> int:
+    """Verify archive exists, is non-empty, and starts with PostgreSQL custom-dump header."""
+    if not dump_path.is_file():
+        raise BackupIntegrityError(f"Backup archive not found: {dump_path}")
+
+    size_bytes = dump_path.stat().st_size
+    if size_bytes <= 0:
+        raise BackupIntegrityError(f"Backup archive is empty: {dump_path.name}")
+
+    if check_signature:
+        with dump_path.open("rb") as handle:
+            magic = handle.read(5)
+        if magic != b"PGDMP":
+            raise BackupIntegrityError(
+                f"Backup archive header is invalid or incomplete (missing PGDMP signature): {dump_path.name}"
+            )
+    return size_bytes
+
+
+def _validate_toc_completeness(
+    toc_output: str,
+    *,
+    expected_tables: Sequence[str],
+    archive_name: str,
+) -> tuple[int, tuple[str, ...]]:
+    """Validate pg_restore --list output for non-empty TOC, schema DDL, and table data."""
+    toc_entries, tables_found = parse_pg_restore_toc(toc_output)
+    if toc_entries <= 0:
+        raise BackupIntegrityError(f"Backup archive TOC is empty: {archive_name}")
+
+    entries = [line.strip() for line in toc_output.splitlines() if line.strip() and not line.lstrip().startswith(";")]
+    schema_tables = {
+        match.group(1)
+        for line in entries
+        if "TABLE DATA" not in line and (match := _SCHEMA_TABLE_RE.search(line)) is not None
+    }
+    if schema_tables:
+        missing_schema = [table for table in expected_tables if table not in schema_tables]
+        if missing_schema:
+            raise BackupIntegrityError(
+                f"Backup archive is missing required schema definitions ({', '.join(missing_schema)}): {archive_name}"
+            )
+
+    missing = [table for table in expected_tables if table not in tables_found]
+    if missing:
+        raise BackupIntegrityError(
+            f"Backup archive is missing required tables ({', '.join(missing)}): {archive_name}"
+        )
+    return toc_entries, tables_found
 
 
 def verify_backup_archive(
@@ -469,13 +531,8 @@ def verify_backup_archive(
     pg_bin_dir: str | None = None,
     require_sha256_file: bool = True,
 ) -> BackupIntegrityResult:
-    """Verify backup file existence, SHA-256 checksum, and pg_restore --list TOC integrity."""
-    if not dump_path.is_file():
-        raise BackupIntegrityError(f"Backup archive not found: {dump_path}")
-
-    size_bytes = dump_path.stat().st_size
-    if size_bytes <= 0:
-        raise BackupIntegrityError(f"Backup archive is empty: {dump_path.name}")
+    """Verify backup file existence, SHA-256 checksum, header, and pg_restore --list TOC integrity."""
+    size_bytes = _validate_dump_file_header(dump_path, check_signature=False)
 
     actual_sha = compute_file_sha256(dump_path)
     sha_path = dump_path.with_name(f"{dump_path.name}.sha256")
@@ -487,20 +544,22 @@ def verify_backup_archive(
         if not re.fullmatch(r"[a-f0-9]{64}", recorded_sha) or recorded_sha != actual_sha:
             raise BackupIntegrityError(f"SHA-256 checksum mismatch for backup archive: {dump_path.name}")
 
-    pg_restore_bin = resolve_pg_tool("pg_restore", bin_dir=pg_bin_dir)
-    proc = _run_pg_command(
-        build_pg_restore_list_command(dump_path, pg_restore_bin=pg_restore_bin),
-        env=build_pg_env(),
-    )
-    toc_entries, tables_found = parse_pg_restore_toc(proc.stdout)
-    if toc_entries <= 0:
-        raise BackupIntegrityError(f"Backup archive TOC is empty: {dump_path.name}")
+    _validate_dump_file_header(dump_path, check_signature=True)
 
-    missing = [table for table in expected_tables if table not in tables_found]
-    if missing:
-        raise BackupIntegrityError(
-            f"Backup archive is missing expected tables ({', '.join(missing)}): {dump_path.name}"
+    pg_restore_bin = resolve_pg_tool("pg_restore", bin_dir=pg_bin_dir)
+    try:
+        proc = _run_pg_command(
+            build_pg_restore_list_command(dump_path, pg_restore_bin=pg_restore_bin),
+            env=build_pg_env(),
         )
+    except BackupExecutionError as exc:
+        raise BackupIntegrityError(f"Incomplete or corrupt backup archive ({dump_path.name}): {exc}") from None
+
+    toc_entries, tables_found = _validate_toc_completeness(
+        proc.stdout,
+        expected_tables=expected_tables,
+        archive_name=dump_path.name,
+    )
 
     return BackupIntegrityResult(
         dump_path=dump_path,
@@ -544,19 +603,21 @@ def create_verified_backup(
             cmd = build_pg_dump_command(conn, tmp_dump, pg_dump_bin=pg_dump_bin)
             _run_pg_command(cmd, env=env, secrets_to_mask=(conn.password,))
 
-        if not tmp_dump.is_file() or tmp_dump.stat().st_size <= 0:
-            raise BackupIntegrityError("pg_dump finished without producing a non-empty backup file.")
+        _validate_dump_file_header(tmp_dump)
 
-        toc_proc = _run_pg_command(
-            build_pg_restore_list_command(tmp_dump, pg_restore_bin=pg_restore_bin),
-            env=build_pg_env(),
+        try:
+            toc_proc = _run_pg_command(
+                build_pg_restore_list_command(tmp_dump, pg_restore_bin=pg_restore_bin),
+                env=build_pg_env(),
+            )
+        except BackupExecutionError as exc:
+            raise BackupIntegrityError(f"Generated backup archive is incomplete or corrupt: {exc}") from None
+
+        toc_entries, tables_found = _validate_toc_completeness(
+            toc_proc.stdout,
+            expected_tables=expected_tables,
+            archive_name=final_dump.name,
         )
-        toc_entries, tables_found = parse_pg_restore_toc(toc_proc.stdout)
-        if toc_entries <= 0:
-            raise BackupIntegrityError("Generated backup TOC is empty.")
-        missing = [table for table in expected_tables if table not in tables_found]
-        if missing:
-            raise BackupIntegrityError(f"Generated backup missing required tables: {', '.join(missing)}")
 
         digest = compute_file_sha256(tmp_dump)
         if final_dump.exists() or final_sha.exists():
@@ -753,6 +814,49 @@ async def inspect_restored_database(
                             "SELECT COUNT(*) FROM wallpaper_rights r "
                             "LEFT JOIN wallpapers w ON w.id = r.wallpaper_id "
                             "WHERE w.id IS NULL"
+                        )
+                    )
+                    or 0
+                )
+            if "user_sessions" in found_tables and "users" in found_tables:
+                orphan_counts["sessions_without_user"] = int(
+                    await conn.scalar(
+                        text(
+                            "SELECT COUNT(*) FROM user_sessions s "
+                            "LEFT JOIN users u ON u.id = s.user_id "
+                            "WHERE u.id IS NULL"
+                        )
+                    )
+                    or 0
+                )
+            if "user_mfa_recovery_codes" in found_tables and "users" in found_tables:
+                orphan_counts["recovery_codes_without_user"] = int(
+                    await conn.scalar(
+                        text(
+                            "SELECT COUNT(*) FROM user_mfa_recovery_codes r "
+                            "LEFT JOIN users u ON u.id = r.user_id "
+                            "WHERE u.id IS NULL"
+                        )
+                    )
+                    or 0
+                )
+            if "user_permission_overrides" in found_tables and "users" in found_tables:
+                orphan_counts["permission_overrides_without_user"] = int(
+                    await conn.scalar(
+                        text(
+                            "SELECT COUNT(*) FROM user_permission_overrides p "
+                            "LEFT JOIN users u ON u.id = p.user_id "
+                            "WHERE u.id IS NULL"
+                        )
+                    )
+                    or 0
+                )
+            if "users" in found_tables:
+                orphan_counts["users_invalid_role"] = int(
+                    await conn.scalar(
+                        text(
+                            "SELECT COUNT(*) FROM users "
+                            "WHERE role NOT IN ('owner', 'admin', 'sub_admin', 'support', 'user')"
                         )
                     )
                     or 0
