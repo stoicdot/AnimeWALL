@@ -47,29 +47,32 @@ The download endpoint counts URL issuance, not confirmed browser completion. Sig
 
 ### Multipart submission fields
 
-Required: `file`, `title`, `anime_name`, `category_slug` (or `category_id`), `license_name`. Optional fields include `description`, `artist_name`, `license_url`, `source_url`, `rights_holder_name`, permission flags, `required_credit`, `territory_scope`, `territory_details`, timezone-aware `granted_at`, and comma-separated `tags`. Supported files are JPEG, PNG and WebP up to 15 MiB. Animated images are rejected. Images are re-encoded to metadata-stripped WebP before private staging upload.
+Required: `file`, `title`, `anime_name`, `category_slug` (or `category_id`), `license_name`. Optional fields include `description`, `artist_name`, `license_url`, `source_url`, `rights_holder_name`, `evidence_summary`, permission flags, `required_credit`, `territory_scope`, `territory_details`, timezone-aware `granted_at`, timezone-aware `expires_at` (`> granted_at`), and comma-separated `tags`. Supported files are JPEG, PNG and WebP up to 15 MiB. Animated images are rejected. Images are re-encoded to metadata-stripped WebP before private staging upload. `GET /submissions/me` also returns `moderated_at`, `rights_verified`, `rights_statuses`, and `revocation_reason`.
 
-## Admin API
+## Admin & Governance API
 
-All routes below require an authenticated user whose database `role` is `admin`.
+All routes below require authenticated staff users with mandatory TOTP MFA and explicit granular RBAC permissions (plus step-up MFA for sensitive owner/role/MFA actions).
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/admin/dashboard` | Live user, wallpaper, download-issuance, pending submission and pending newsletter counts. |
-| GET | `/admin/users` | Search and paginate users. |
-| PATCH | `/admin/users/{user_id}` | Update role/active status and invalidate that user's existing tokens. |
-| GET | `/admin/submissions` | Filter/paginate pending, approved, rejected or all submissions. |
-| PATCH | `/admin/submissions/{public_id}` | Approve/reject after permission review; approval creates storage variants. |
-| POST | `/admin/wallpapers` | Create a curated metadata record and optionally register asset metadata. |
-| PATCH | `/admin/wallpapers/{public_id}` | Update metadata and publish/unpublish after rights checks. |
-| DELETE | `/admin/wallpapers/{public_id}` | Soft-delete and flag storage cleanup. |
-| POST | `/admin/wallpapers/{public_id}/cleanup-storage` | Retry storage deletion for a soft-deleted wallpaper. |
-| GET | `/admin/wallpapers/{public_id}/rights` | Inspect rights records before moderation. |
-| POST | `/admin/wallpapers/{public_id}/rights` | Attach a rights record. |
-| PATCH | `/admin/rights/{rights_id}/review` | Verify/reject/revoke a rights record and update permission facts. |
-| POST/PATCH/DELETE | `/admin/categories[/{slug}]` | Create, update or deactivate a category. |
-| POST/PATCH/DELETE | `/admin/collections[/{slug}]` | Create, update or deactivate a collection. |
-| POST/DELETE | `/admin/collections/{slug}/wallpapers[/{public_id}]` | Add/remove a published wallpaper from a collection. |
+| GET | `/admin/dashboard` | Live user, wallpaper, download-issuance, pending submission and pending newsletter counts (`dashboard:metrics.read`). |
+| GET | `/admin/users` | Search and paginate users (`users:read`). |
+| PATCH | `/admin/users/{user_id}` | Update role/active status and invalidate sessions (`users:manage` / Owner + step-up). |
+| GET | `/admin/submissions` | Filter/paginate `pending`, `info_requested`, `approved`, `rejected`, or `all` submissions with `rights_summary` (`submissions:read`). |
+| GET | `/admin/submissions/{public_id}` | Artwork detail, 120s signed admin preview URL, conditional `rights_records`, and `audit_history` (`submissions:read`). |
+| PATCH | `/admin/submissions/{public_id}` | `approve`, `reject` (reason required), or `request_info` (reason required) (`submissions:moderate`). |
+| POST | `/admin/wallpapers` | Create a curated metadata record (`wallpapers:write`). |
+| PATCH | `/admin/wallpapers/{public_id}` | Update metadata and publish/unpublish after rights checks (`wallpapers:write` / `wallpapers:publish`). |
+| DELETE | `/admin/wallpapers/{public_id}` | Soft-delete and flag storage cleanup (`wallpapers:delete`). |
+| POST | `/admin/wallpapers/{public_id}/cleanup-storage` | Retry storage deletion (`wallpapers:delete`). |
+| GET | `/admin/wallpapers/{public_id}/rights` | Inspect rights records, expiry status, and audit history (`wallpapers:rights.read` or `rights:manage`). |
+| POST | `/admin/wallpapers/{public_id}/rights` | Attach a rights record (`rights:manage`). |
+| PATCH | `/admin/rights/{rights_id}/review` | Verify/reject/revoke rights; requires evidence (`422 RIGHTS_EVIDENCE_REQUIRED` on `source_url`-only), `granted_at`, attribution credit, and `revocation_reason` when revoking (`rights:manage`). |
+| POST | `/admin/rights/cleanup-expired` | Deactivate expired verified artworks, remove public previews, and audit (`rights:manage`). |
+| POST/PATCH/DELETE | `/admin/categories[/{slug}]` | Create, update or deactivate a category (`categories:manage`). |
+| POST/PATCH/DELETE | `/admin/collections[/{slug}]` | Create, update or deactivate a collection (`collections:manage`). |
+| POST/DELETE | `/admin/collections/{slug}/wallpapers[/{public_id}]` | Add/remove a published wallpaper from a collection (`collections:manage`). |
+| GET | `/admin/audit-logs` | Inspect RBAC, MFA, moderation, and rights governance audit logs (`audit_logs:read`). |
 
 ## Common examples
 

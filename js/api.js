@@ -176,15 +176,51 @@ const AnimeWallAPI = (function () {
   }
 
   // ========================================================================
-  // Token accessor (reads from sessionStorage via auth.js)
+  // Cookie Session & CSRF Helpers (no browser-stored JWTs)
   // ========================================================================
-  function _getToken() {
-    try {
-      return sessionStorage.getItem('animewall_token');
-    } catch (_e) {
-      return null;
+  let _csrfTokenMemory = null;
+  let _refreshPromise = null;
+
+  function _readCookie(name) {
+    if (typeof document === 'undefined' || !document.cookie) return null;
+    const prefix = `${name}=`;
+    const parts = document.cookie.split(';');
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i].trim();
+      if (part.startsWith(prefix)) {
+        const raw = part.slice(prefix.length);
+        try {
+          return decodeURIComponent(raw);
+        } catch (_e) {
+          return raw;
+        }
+      }
     }
+    return null;
   }
+
+  function _getCsrfToken() {
+    return _readCookie('aw_csrf') || _csrfTokenMemory;
+  }
+
+  function _setCsrfToken(token) {
+    _csrfTokenMemory = (typeof token === 'string' && token.trim()) ? token.trim() : null;
+  }
+
+  function _clearCsrfToken() {
+    _csrfTokenMemory = null;
+  }
+
+  function hasCsrfCookie() {
+    return Boolean(_getCsrfToken());
+  }
+
+  function _scrubLegacyTokenStorage() {
+    try { sessionStorage.removeItem('animewall_token'); } catch (_e) { /* ignore */ }
+    try { localStorage.removeItem('animewall_token'); } catch (_e) { /* ignore */ }
+  }
+
+  _scrubLegacyTokenStorage();
 
   // ========================================================================
   // Core request wrapper
@@ -226,24 +262,27 @@ const AnimeWallAPI = (function () {
       }
     }
 
-    // Build headers
+    // Build headers (FormData must let fetch set multipart boundary)
+    const isFormData = (typeof FormData !== 'undefined') && (body instanceof FormData);
     const headers = {};
-    if (body !== undefined) {
+    if (body !== undefined && !isFormData) {
       headers['Content-Type'] = 'application/json';
     }
-    if (auth) {
-      const token = _getToken();
-      if (token) {
-        headers['Authorization'] = `Bearer ${token}`;
+    const upperMethod = String(method || 'GET').toUpperCase();
+    const isUnsafeMethod = upperMethod !== 'GET' && upperMethod !== 'HEAD' && upperMethod !== 'OPTIONS';
+    if (isUnsafeMethod) {
+      const csrfToken = _getCsrfToken();
+      if (csrfToken) {
+        headers['X-CSRF-Token'] = csrfToken;
       }
     }
 
-    // Build fetch options with timeout safety
+    // Build fetch options with timeout safety and cookie credentials
     const timeoutMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : 15000;
     const controller = (timeoutMs > 0 && typeof AbortController !== 'undefined') ? new AbortController() : null;
-    const fetchOpts = { method, headers };
+    const fetchOpts = { method: upperMethod, headers, credentials: 'include' };
     if (body !== undefined) {
-      fetchOpts.body = JSON.stringify(body);
+      fetchOpts.body = isFormData ? body : JSON.stringify(body);
     }
     if (controller) {
       fetchOpts.signal = controller.signal;
@@ -297,12 +336,46 @@ const AnimeWallAPI = (function () {
       errPayload.request_id || null
     );
 
-    // Handle 401 — session expired / invalid token
-    if (response.status === 401) {
+    // Handle 401 — attempt single transparent cookie refresh on auth calls before expiring.
+    // Never wipe an active session when MFA code/challenge verification fails on /auth/mfa/*.
+    const _mfaVerificationErrorCodes = new Set([
+      'INVALID_MFA_CODE',
+      'MFA_CODE_REPLAYED',
+      'INVALID_RECOVERY_CODE',
+      'INVALID_MFA_CHALLENGE',
+    ]);
+    const isMfaVerificationError = _mfaVerificationErrorCodes.has(apiErr.code);
+    const isAuthLifecyclePath = path === '/auth/login' ||
+      path === '/auth/register' ||
+      path === '/auth/refresh' ||
+      path === '/auth/mfa/enroll/begin' ||
+      path === '/auth/mfa/enroll/verify' ||
+      path === '/auth/mfa/verify';
+
+    if (
+      response.status === 401 &&
+      options.auth &&
+      !isAuthLifecyclePath &&
+      !isMfaVerificationError &&
+      !options._retriedRefresh
+    ) {
       try {
-        sessionStorage.removeItem('animewall_token');
-        sessionStorage.removeItem('animewall_user');
-      } catch (_e) { /* ignore */ }
+        await auth.refresh();
+        return await request(method, path, Object.assign({}, options, { _retriedRefresh: true }));
+      } catch (_refreshErr) {
+        // Fall through to session expiration cleanup below
+      }
+    }
+
+    const isStatelessChallengeOrFactor401 = isMfaVerificationError ||
+      path === '/auth/login' ||
+      path === '/auth/register' ||
+      (path.startsWith('/auth/mfa/') && !options.auth);
+
+    if (response.status === 401 && !isStatelessChallengeOrFactor401) {
+      _clearCsrfToken();
+      _scrubLegacyTokenStorage();
+      try { sessionStorage.removeItem('animewall_user'); } catch (_e) { /* ignore */ }
       window.dispatchEvent(new CustomEvent('animewall:session-expired', { detail: { code: apiErr.code, message: apiErr.message } }));
     }
 
@@ -397,25 +470,52 @@ const AnimeWallAPI = (function () {
     /**
      * POST /auth/register
      * Body: { username, email, password }
-     * Response: { data: { access_token, token_type, expires_in, user } }
+     * Sets HttpOnly cookies aw_access, aw_refresh and readable aw_csrf.
      */
     register: async function ({ username, email, password }) {
       const res = await request('POST', '/auth/register', {
         body: { username, email, password },
       });
+      if (res && res.data && res.data.csrf_token) {
+        _setCsrfToken(res.data.csrf_token);
+      }
       return res.data;
     },
 
     /**
      * POST /auth/login
      * Body: { email, password }
-     * Response: { data: { access_token, token_type, expires_in, user } }
+     * Sets HttpOnly cookies aw_access, aw_refresh and readable aw_csrf.
      */
     login: async function ({ email, password }) {
       const res = await request('POST', '/auth/login', {
         body: { email, password },
       });
+      if (res && res.data && res.data.csrf_token) {
+        _setCsrfToken(res.data.csrf_token);
+      }
       return res.data;
+    },
+
+    /**
+     * POST /auth/refresh → rotates refresh session and updates CSRF token.
+     */
+    refresh: async function () {
+      if (_refreshPromise) {
+        return await _refreshPromise;
+      }
+      _refreshPromise = (async function () {
+        try {
+          const res = await request('POST', '/auth/refresh', { _retriedRefresh: true });
+          if (res && res.data && res.data.csrf_token) {
+            _setCsrfToken(res.data.csrf_token);
+          }
+          return res.data;
+        } finally {
+          _refreshPromise = null;
+        }
+      })();
+      return await _refreshPromise;
     },
 
     /** GET /auth/me → { data: AuthUser } */
@@ -426,7 +526,258 @@ const AnimeWallAPI = (function () {
 
     /** POST /auth/logout → { data: { logged_out: true } } */
     logout: async function () {
-      const res = await request('POST', '/auth/logout', { auth: true });
+      try {
+        const res = await request('POST', '/auth/logout', { auth: true });
+        return res.data;
+      } finally {
+        _clearCsrfToken();
+      }
+    },
+
+    /** POST /auth/mfa/enroll/begin → { data: { secret, otpauth_uri, issuer, digits, period_seconds } } */
+    beginMfaEnrollment: async function ({ challengeToken } = {}) {
+      const hasChallenge = Boolean(challengeToken);
+      const res = await request('POST', '/auth/mfa/enroll/begin', {
+        body: hasChallenge ? { challenge_token: challengeToken } : {},
+        auth: !hasChallenge,
+      });
+      return res.data;
+    },
+
+    /** POST /auth/mfa/enroll/verify → { data: AuthTokenData (cookie session + one-time recovery_codes) } */
+    verifyMfaEnrollment: async function ({ challengeToken, otpCode } = {}) {
+      const hasChallenge = Boolean(challengeToken);
+      const body = { otp_code: String(otpCode || '').trim() };
+      if (hasChallenge) {
+        body.challenge_token = challengeToken;
+      }
+      const res = await request('POST', '/auth/mfa/enroll/verify', {
+        body,
+        auth: !hasChallenge,
+      });
+      if (res && res.data && res.data.csrf_token) {
+        _setCsrfToken(res.data.csrf_token);
+      }
+      return res.data;
+    },
+
+    /** POST /auth/mfa/verify → { data: AuthTokenData (cookie session) } */
+    verifyMfa: async function ({ challengeToken, otpCode, recoveryCode } = {}) {
+      const hasChallenge = Boolean(challengeToken);
+      const body = {};
+      if (hasChallenge) {
+        body.challenge_token = challengeToken;
+      }
+      if (otpCode && String(otpCode).trim()) {
+        body.otp_code = String(otpCode).trim();
+      } else if (recoveryCode && String(recoveryCode).trim()) {
+        body.recovery_code = String(recoveryCode).trim();
+      }
+      const res = await request('POST', '/auth/mfa/verify', {
+        body,
+        auth: !hasChallenge,
+      });
+      if (res && res.data && res.data.csrf_token) {
+        _setCsrfToken(res.data.csrf_token);
+      }
+      return res.data;
+    },
+
+    /** POST /auth/mfa/step-up → { data: { step_up_verified, mfa_verified_at, step_up_expires_in } } */
+    stepUpMfa: async function ({ otpCode, recoveryCode } = {}) {
+      const body = {};
+      if (otpCode && String(otpCode).trim()) {
+        body.otp_code = String(otpCode).trim();
+      } else if (recoveryCode && String(recoveryCode).trim()) {
+        body.recovery_code = String(recoveryCode).trim();
+      }
+      const res = await request('POST', '/auth/mfa/step-up', {
+        body,
+        auth: true,
+      });
+      return res.data;
+    },
+
+    /** POST /auth/mfa/recovery-codes/regenerate → { data: AuthTokenData (new recovery_codes) } */
+    regenerateRecoveryCodes: async function () {
+      const res = await request('POST', '/auth/mfa/recovery-codes/regenerate', {
+        auth: true,
+      });
+      if (res && res.data && res.data.csrf_token) {
+        _setCsrfToken(res.data.csrf_token);
+      }
+      return res.data;
+    },
+  };
+
+  // --- Admin (existing endpoints; step-up handled cleanly via callers) -------
+  const admin = {
+    /** GET /admin/permissions/registry → effective permissions + allowlist */
+    getPermissionRegistry: async function () {
+      const res = await request('GET', '/admin/permissions/registry', { auth: true });
+      return res.data;
+    },
+
+    /** GET /admin/dashboard → dashboard metrics */
+    dashboard: async function () {
+      const res = await request('GET', '/admin/dashboard', { auth: true });
+      return res.data;
+    },
+
+    /** GET /admin/submissions → submission queue */
+    listSubmissions: async function (params = {}) {
+      return await request('GET', '/admin/submissions', { params, auth: true });
+    },
+
+    /** PATCH /admin/submissions/{publicId} → approve/reject submission */
+    moderateSubmission: async function (publicId, payload) {
+      const res = await request('PATCH', `/admin/submissions/${encodeURIComponent(publicId)}`, {
+        body: payload,
+        auth: true,
+      });
+      return res.data;
+    },
+
+    /** GET /admin/wallpapers/{publicId}/rights → inspect wallpaper rights */
+    getWallpaperRights: async function (publicId) {
+      const res = await request('GET', `/admin/wallpapers/${encodeURIComponent(publicId)}/rights`, { auth: true });
+      return res.data;
+    },
+
+    /** POST /admin/rights/cleanup-expired → deactivate expired rights wallpapers */
+    cleanupExpiredRights: async function () {
+      const res = await request('POST', '/admin/rights/cleanup-expired', { auth: true });
+      return res.data;
+    },
+
+    /** PATCH /admin/wallpapers/{publicId} → update metadata/publish/featured */
+    patchWallpaper: async function (publicId, payload) {
+      const res = await request('PATCH', `/admin/wallpapers/${encodeURIComponent(publicId)}`, {
+        body: payload,
+        auth: true,
+      });
+      return res.data;
+    },
+
+    /** DELETE /admin/wallpapers/{publicId} → soft-delete wallpaper */
+    deleteWallpaper: async function (publicId) {
+      const res = await request('DELETE', `/admin/wallpapers/${encodeURIComponent(publicId)}`, { auth: true });
+      return res.data;
+    },
+
+    /** POST /admin/categories → create category */
+    createCategory: async function (payload) {
+      const res = await request('POST', '/admin/categories', { body: payload, auth: true });
+      return res.data;
+    },
+
+    /** PATCH /admin/categories/{slug} → update category */
+    patchCategory: async function (slug, payload) {
+      const res = await request('PATCH', `/admin/categories/${encodeURIComponent(slug)}`, { body: payload, auth: true });
+      return res.data;
+    },
+
+    /** DELETE /admin/categories/{slug} → deactivate category */
+    deactivateCategory: async function (slug) {
+      const res = await request('DELETE', `/admin/categories/${encodeURIComponent(slug)}`, { auth: true });
+      return res.data;
+    },
+
+    /** POST /admin/collections → create collection */
+    createCollection: async function (payload) {
+      const res = await request('POST', '/admin/collections', { body: payload, auth: true });
+      return res.data;
+    },
+
+    /** PATCH /admin/collections/{slug} → update collection */
+    patchCollection: async function (slug, payload) {
+      const res = await request('PATCH', `/admin/collections/${encodeURIComponent(slug)}`, { body: payload, auth: true });
+      return res.data;
+    },
+
+    /** DELETE /admin/collections/{slug} → deactivate collection */
+    deactivateCollection: async function (slug) {
+      const res = await request('DELETE', `/admin/collections/${encodeURIComponent(slug)}`, { auth: true });
+      return res.data;
+    },
+
+    /** POST /admin/collections/{slug}/wallpapers → attach wallpaper */
+    addCollectionWallpaper: async function (slug, payload) {
+      const res = await request('POST', `/admin/collections/${encodeURIComponent(slug)}/wallpapers`, { body: payload, auth: true });
+      return res.data;
+    },
+
+    /** DELETE /admin/collections/{slug}/wallpapers/{publicId} → detach wallpaper */
+    removeCollectionWallpaper: async function (slug, publicId) {
+      const res = await request('DELETE', `/admin/collections/${encodeURIComponent(slug)}/wallpapers/${encodeURIComponent(publicId)}`, { auth: true });
+      return res.data;
+    },
+
+    /** GET /admin/audit-logs → paginated persistent audit log records */
+    listAuditLogs: async function (params = {}) {
+      const res = await request('GET', '/admin/audit-logs', { params, auth: true });
+      return res.data;
+    },
+
+    /** GET /admin/users → AdminUserListResponse */
+    listUsers: async function (params = {}) {
+      return await request('GET', '/admin/users', { params, auth: true });
+    },
+
+    /** GET /admin/users/{userId}/permissions → Owner inspection of role & allow/deny overrides */
+    getUserPermissions: async function (userId) {
+      const res = await request('GET', `/admin/users/${encodeURIComponent(userId)}/permissions`, { auth: true });
+      return res.data;
+    },
+
+    /** PUT /admin/users/{userId}/permissions → Owner grant/deny update (step-up MFA required) */
+    updateUserPermissions: async function (userId, payload) {
+      const res = await request('PUT', `/admin/users/${encodeURIComponent(userId)}/permissions`, {
+        body: payload,
+        auth: true,
+      });
+      return res.data;
+    },
+
+    /** PATCH /admin/users/{userId} → MessageResponse (may require step-up MFA) */
+    updateUser: async function (userId, payload) {
+      const res = await request('PATCH', `/admin/users/${encodeURIComponent(userId)}`, {
+        body: payload,
+        auth: true,
+      });
+      return res.data;
+    },
+
+    /** POST /admin/users/{userId}/mfa/reset → MessageResponse (Owner + step-up MFA required) */
+    resetUserMfa: async function (userId, payload = {}) {
+      const res = await request('POST', `/admin/users/${encodeURIComponent(userId)}/mfa/reset`, {
+        body: payload,
+        auth: true,
+      });
+      return res.data;
+    },
+
+    /** PATCH /admin/rights/{rightsId}/review → MessageResponse */
+    reviewRights: async function (rightsId, payload) {
+      const res = await request('PATCH', `/admin/rights/${encodeURIComponent(rightsId)}/review`, {
+        body: payload,
+        auth: true,
+      });
+      return res.data;
+    },
+
+    /** GET /admin/submissions/{publicId} → artwork governance detail & audit history */
+    getSubmissionDetail: async function (publicId) {
+      const res = await request('GET', `/admin/submissions/${encodeURIComponent(publicId)}`, { auth: true });
+      return res.data;
+    },
+
+    /** POST /admin/wallpapers/{publicId}/rights → attach new rights record */
+    addRightsRecord: async function (publicId, payload) {
+      const res = await request('POST', `/admin/wallpapers/${encodeURIComponent(publicId)}/rights`, {
+        body: payload,
+        auth: true,
+      });
       return res.data;
     },
   };
@@ -449,6 +800,24 @@ const AnimeWallAPI = (function () {
     remove: async function (publicId) {
       const res = await request('DELETE', `/favorites/${encodeURIComponent(publicId)}`, { auth: true });
       return res.data;
+    },
+  };
+
+  // --- Submissions ----------------------------------------------------------
+  const submissions = {
+    /** POST /submissions → multipart artwork + rights submission */
+    create: async function (formData) {
+      return await request('POST', '/submissions', {
+        body: formData,
+        auth: true,
+        timeoutMs: 60000,
+      });
+    },
+
+    /** GET /submissions/me → current user's submitted wallpapers */
+    mySubmissions: async function () {
+      const res = await request('GET', '/submissions/me', { auth: true });
+      return res;
     },
   };
 
@@ -478,11 +847,14 @@ const AnimeWallAPI = (function () {
     resolveApiConfig,
     normalizeApiBaseUrl,
     buildRequestUrl,
+    hasCsrfCookie,
     request,
     categories,
     wallpapers,
     collections,
     auth,
+    admin,
+    submissions,
     favorites,
     newsletter,
   };

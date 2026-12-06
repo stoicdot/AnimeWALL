@@ -25,6 +25,14 @@ _INSECURE_SUPABASE_PLACEHOLDERS = (
     "changeme",
     "change_me",
 )
+_INSECURE_REDIS_PLACEHOLDERS = (
+    "your_redis",
+    "your-redis",
+    "replace_with",
+    "changeme",
+    "change_me",
+    "placeholder",
+)
 _DISALLOWED_PROD_CORS_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
 
 
@@ -78,6 +86,23 @@ class Settings(BaseSettings):
         ge=1,
         le=60,
     )
+    jwt_refresh_token_expire_days: int = Field(
+        default=7,
+        ge=1,
+        le=90,
+    )
+    mfa_encryption_key: SecretStr | None = None
+    mfa_issuer_name: str = "AnimeWall"
+    mfa_step_up_max_age_seconds: int = Field(default=600, ge=60, le=3600)
+    mfa_challenge_expire_seconds: int = Field(default=300, ge=60, le=900)
+    mfa_recovery_code_count: int = Field(default=10, ge=6, le=16)
+    auth_access_cookie_name: str = "aw_access"
+    auth_refresh_cookie_name: str = "aw_refresh"
+    auth_csrf_cookie_name: str = "aw_csrf"
+    cookie_secure: bool | None = None
+    cookie_samesite_access: Literal["lax", "strict", "none"] = "lax"
+    cookie_samesite_refresh: Literal["lax", "strict", "none"] = "strict"
+    cookie_domain: str | None = None
     # Supabase Storage
     supabase_url: str | None = None
     supabase_service_role_key: SecretStr | None = None
@@ -150,6 +175,13 @@ class Settings(BaseSettings):
     rate_limit_register_ip_limit: int = Field(default=5, ge=1)
     rate_limit_register_ip_window_seconds: int = Field(default=3600, ge=1)
 
+    rate_limit_refresh_ip_limit: int = Field(default=30, ge=1)
+    rate_limit_refresh_ip_window_seconds: int = Field(default=300, ge=1)
+    rate_limit_mfa_ip_limit: int = Field(default=10, ge=1)
+    rate_limit_mfa_ip_window_seconds: int = Field(default=300, ge=1)
+    rate_limit_mfa_user_limit: int = Field(default=5, ge=1)
+    rate_limit_mfa_user_window_seconds: int = Field(default=300, ge=1)
+
     rate_limit_submission_user_limit: int = Field(default=5, ge=1)
     rate_limit_submission_user_window_seconds: int = Field(default=3600, ge=1)
     rate_limit_submission_ip_limit: int = Field(default=10, ge=1)
@@ -170,6 +202,13 @@ class Settings(BaseSettings):
     def is_production_like(self) -> bool:
         """Return True for production and staging deployments."""
         return self.app_env in {"production", "staging"}
+
+    @property
+    def effective_cookie_secure(self) -> bool:
+        """Require Secure cookies in production/staging; default false on local HTTP dev."""
+        if self.is_production_like:
+            return True
+        return bool(self.cookie_secure)
 
     @property
     def effective_log_format(self) -> Literal["json", "text"]:
@@ -229,6 +268,9 @@ class Settings(BaseSettings):
             if len(secret_value) < 32:
                 raise ValueError("JWT_SECRET_KEY must be at least 32 characters long.")
 
+        if self.mfa_encryption_key is not None:
+            validate_mfa_encryption_key_format(self.mfa_encryption_key)
+
         if self.rate_limit_redis_url is not None:
             redis_raw = self.rate_limit_redis_url.get_secret_value().strip()
             if not redis_raw:
@@ -251,6 +293,7 @@ class Settings(BaseSettings):
             raise ValueError("DEBUG must be false in production and staging.")
 
         validate_jwt_secret_for_env(self.jwt_secret_key, app_env=self.app_env)
+        validate_mfa_encryption_key_for_env(self.mfa_encryption_key, app_env=self.app_env)
         validate_production_cors_origins(self.cors_origins, app_env=self.app_env)
 
         if not self.rate_limit_enabled:
@@ -259,10 +302,11 @@ class Settings(BaseSettings):
             raise ValueError("RATE_LIMIT_BACKEND='memory' is forbidden in production or staging; use Redis.")
         if self.rate_limit_fail_closed is False:
             raise ValueError("RATE_LIMIT_FAIL_CLOSED cannot be disabled in production or staging.")
-        if self.rate_limit_redis_url is None or not self.rate_limit_redis_url.get_secret_value().strip():
-            raise ValueError("RATE_LIMIT_REDIS_URL is mandatory in production and staging.")
+        validate_redis_url_for_env(self.rate_limit_redis_url, app_env=self.app_env)
         if self.https_enabled and self.hsts_max_age_seconds <= 0:
             raise ValueError("HSTS_MAX_AGE_SECONDS must be positive when HTTPS_ENABLED is true.")
+        if self.cookie_secure is False:
+            raise ValueError("COOKIE_SECURE cannot be false in production or staging.")
 
         validate_supabase_settings(
             self.supabase_url,
@@ -314,6 +358,34 @@ def validate_jwt_secret_for_env(secret: SecretStr | None, *, app_env: str) -> No
             raise ValueError("JWT_SECRET_KEY does not have sufficient character diversity for production.")
 
 
+def validate_mfa_encryption_key_format(secret: SecretStr) -> None:
+    """Validate that an explicit MFA_ENCRYPTION_KEY is a valid URL-safe base64 Fernet key."""
+    from cryptography.fernet import Fernet
+
+    raw = secret.get_secret_value().strip()
+    if not raw:
+        raise ValueError("MFA_ENCRYPTION_KEY cannot be blank when configured.")
+    try:
+        Fernet(raw.encode("ascii"))
+    except Exception as exc:
+        raise ValueError("MFA_ENCRYPTION_KEY must be a valid 32-byte URL-safe base64 Fernet key.") from exc
+
+
+def validate_mfa_encryption_key_for_env(secret: SecretStr | None, *, app_env: str) -> None:
+    """Require a dedicated non-placeholder MFA_ENCRYPTION_KEY in production and staging."""
+    if app_env not in {"production", "staging"}:
+        if secret is not None:
+            validate_mfa_encryption_key_format(secret)
+        return
+    if secret is None or not secret.get_secret_value().strip():
+        raise ValueError("MFA_ENCRYPTION_KEY is mandatory in production and staging.")
+    raw = secret.get_secret_value().strip()
+    lowered = raw.lower()
+    if any(marker in lowered for marker in _INSECURE_JWT_PLACEHOLDERS):
+        raise ValueError("MFA_ENCRYPTION_KEY cannot use a placeholder value in production/staging.")
+    validate_mfa_encryption_key_format(secret)
+
+
 def validate_production_cors_origins(origins: list[str], *, app_env: str) -> None:
     """Validate CORS origins for production and staging deployments."""
     if not origins:
@@ -361,10 +433,27 @@ def validate_supabase_settings(
         raise ValueError("SUPABASE_SERVICE_ROLE_KEY cannot use a placeholder or empty value in production or staging.")
 
 
+def validate_redis_url_for_env(redis_url: SecretStr | None, *, app_env: str) -> None:
+    """Require a non-placeholder redis:// or rediss:// URL in production and staging."""
+    if app_env not in {"production", "staging"}:
+        return
+    if redis_url is None or not redis_url.get_secret_value().strip():
+        raise ValueError("RATE_LIMIT_REDIS_URL is mandatory in production and staging.")
+    raw = redis_url.get_secret_value().strip()
+    lowered = raw.lower()
+    if any(marker in lowered for marker in _INSECURE_REDIS_PLACEHOLDERS):
+        raise ValueError("RATE_LIMIT_REDIS_URL cannot use a placeholder value in production or staging.")
+    parsed = urlsplit(raw)
+    if parsed.scheme not in {"redis", "rediss"} or not parsed.hostname:
+        raise ValueError("RATE_LIMIT_REDIS_URL must be a valid redis:// or rediss:// URL.")
+
+
 def validate_startup_security(app_settings: Settings) -> None:
     """Run startup security checks before serving HTTP traffic."""
     app_settings.validate_security_posture()
     validate_jwt_secret_for_env(app_settings.jwt_secret_key, app_env=app_settings.app_env)
+    validate_mfa_encryption_key_for_env(app_settings.mfa_encryption_key, app_env=app_settings.app_env)
+    validate_redis_url_for_env(app_settings.rate_limit_redis_url, app_env=app_settings.app_env)
 
 
 def get_uvicorn_proxy_kwargs(app_settings: Settings) -> dict[str, Any]:

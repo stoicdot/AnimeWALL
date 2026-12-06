@@ -387,7 +387,7 @@
             <p class="newsletter-desc">
               Get beautiful wallpaper discoveries delivered to your inbox every Sunday morning. No spam, only pristine anime artistry.
             </p>
-            <form class="newsletter-form" id="newsletter-form" onsubmit="event.preventDefault(); window.AnimeApp.handleNewsletter(this);">
+            <form class="newsletter-form" id="newsletter-form">
               <input 
                 type="email" 
                 class="newsletter-input" 
@@ -542,7 +542,7 @@
           <p class="empty-desc">
             We couldn't find any artwork matching your current filters. Try relaxing your search criteria or resetting filters to see our full collection.
           </p>
-          <button class="btn-primary" onclick="window.AnimeApp.clearFilters();">
+          <button class="btn-primary" id="explore-empty-reset-btn" type="button">
             <span>Reset All Filters</span>
           </button>
         </div>
@@ -661,7 +661,7 @@
             </p>
           </div>
           <div class="favorites-actions-group" id="favorites-actions-group">
-            <button type="button" class="btn-secondary" id="fav-download-all-btn" style="display:none;" onclick="window.AnimeApp.downloadAllFavorites();">
+            <button type="button" class="btn-secondary" id="fav-download-all-btn" style="display:none;">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px;">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                 <polyline points="7 10 12 15 17 10"></polyline>
@@ -669,7 +669,7 @@
               </svg>
               <span>Download All</span>
             </button>
-            <button type="button" class="btn-secondary" id="fav-clear-all-btn" style="display:none;" onclick="window.AnimeApp.clearAllFavorites();">
+            <button type="button" class="btn-secondary" id="fav-clear-all-btn" style="display:none;">
               <span>Clear Saved</span>
             </button>
           </div>
@@ -1034,6 +1034,69 @@
       </div>
     </div>
 
+    <!-- ------------------------------------------------------------------
+         VIEW 7: ROLE-BASED DASHBOARD (Owner / Admin / Sub-Admin / Support / User)
+         ------------------------------------------------------------------ -->
+    <div id="dashboard-view" class="view-section">
+      <div class="container section-pad">
+        <div class="dashboard-header-bar">
+          <div>
+            <div class="section-label-group">
+              <span class="section-label" id="dashboard-role-badge">Workspace</span>
+              <span class="section-kanji-tag" id="dashboard-kanji-tag">管理 — WORKSPACE</span>
+            </div>
+            <h1 class="section-title" id="dashboard-title">Dashboard</h1>
+            <p class="section-description" id="dashboard-subtitle">
+              Role-scoped workspace powered directly by server-verified permissions.
+            </p>
+          </div>
+          <div class="dashboard-header-actions">
+            <button type="button" class="btn-secondary" id="dashboard-refresh-btn">Refresh Data</button>
+            <a href="#explore" class="btn-secondary">Back to Gallery</a>
+          </div>
+        </div>
+
+        <div class="auth-error-banner" id="dashboard-alert-banner" style="display:none; margin-bottom:1.25rem;"></div>
+
+        <!-- Permission-gated horizontal module tabs -->
+        <div class="dashboard-tabs-bar" id="dashboard-tabs-bar" role="tablist" aria-label="Dashboard Modules"></div>
+
+        <!-- Module Content Container -->
+        <div class="dashboard-module-host" id="dashboard-module-host"></div>
+
+        <!-- Reusable Sub-Admin Permission Editor Modal (Owner only) -->
+        <div class="auth-modal-backdrop" id="rbac-perm-modal" aria-hidden="true">
+          <div class="auth-modal-container dashboard-perm-modal-container" role="dialog" aria-modal="true" aria-labelledby="rbac-perm-modal-title">
+            <div class="auth-modal-header">
+              <div class="auth-modal-title-row">
+                <div class="hanko-stamp">権</div>
+                <h2 class="auth-modal-title" id="rbac-perm-modal-title">Sub-Admin Permissions</h2>
+              </div>
+              <button type="button" class="modal-close-btn" id="rbac-perm-close-btn" aria-label="Close Permission Editor">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:20px;height:20px;">
+                  <line x1="18" y1="6" x2="6" y2="18"></line>
+                  <line x1="6" y1="6" x2="18" y2="18"></line>
+                </svg>
+              </button>
+            </div>
+            <div class="auth-form">
+              <p class="mfa-description" id="rbac-perm-target-summary"></p>
+              <div class="dashboard-perm-list" id="rbac-perm-list"></div>
+              <div class="auth-form-group">
+                <label class="auth-label" for="rbac-perm-reason">Audit Reason</label>
+                <input type="text" id="rbac-perm-reason" class="auth-input" maxlength="500" placeholder="Reason for permission update (recorded in audit logs)">
+              </div>
+              <div class="auth-error-banner" id="rbac-perm-error-banner" style="display:none;"></div>
+              <div class="mfa-recovery-actions">
+                <button type="button" class="btn-secondary mfa-inline-btn" id="rbac-perm-cancel-btn">Cancel</button>
+                <button type="button" class="btn-primary mfa-inline-btn" id="rbac-perm-save-btn">Save &amp; Revoke Sessions</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
   </main>
 
   <!-- ======================================================================
@@ -1044,7 +1107,7 @@
       <!-- Modal Navigation Bar -->
       <div class="modal-header-bar">
         <div class="modal-breadcrumb">
-          <a href="#explore" onclick="window.AnimeApp.closeModal();">Gallery</a>
+          <a href="#explore" id="modal-breadcrumb-gallery">Gallery</a>
           <span class="sep">/</span>
           <span id="modal-breadcrumb-category">Category</span>
           <span class="sep">/</span>
@@ -1113,6 +1176,16 @@
               </div>
             </div>
 
+            <!-- Attribution & Licensing -->
+            <div class="modal-license-box" id="modal-license-box">
+              <div class="modal-license-header">
+                <span class="spec-title">Licensing & Attribution</span>
+                <span class="modal-license-badge" id="modal-license-value">All Rights Reserved</span>
+              </div>
+              <p class="modal-attribution-text" id="modal-attribution-text">Attribution details</p>
+              <a class="modal-license-link" id="modal-license-link" href="#" target="_blank" rel="noopener noreferrer" style="display:none;">View License / Terms</a>
+            </div>
+
             <!-- Color Palette Section -->
             <div class="palette-section">
               <div class="palette-label">
@@ -1130,7 +1203,7 @@
                 <select id="modal-download-res-select" class="res-picker-select" aria-label="Select Download Resolution">
                   <!-- Populated dynamically from wallpaper assets -->
                 </select>
-                <button class="download-main-btn" id="modal-download-btn" onclick="window.AnimeApp.triggerWallpaperDownload();">
+                <button class="download-main-btn" id="modal-download-btn" type="button">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:18px;height:18px;">
                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                     <polyline points="7 10 12 15 17 10"></polyline>
@@ -1141,14 +1214,14 @@
               </div>
 
               <div class="secondary-actions-row">
-                <button class="btn-secondary-action" id="modal-fav-toggle-btn" onclick="window.AnimeApp.toggleModalFavorite();">
+                <button class="btn-secondary-action" id="modal-fav-toggle-btn" type="button">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px;">
                     <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path>
                   </svg>
                   <span id="modal-fav-text">Save to Favorites</span>
                 </button>
 
-                <button class="btn-secondary-action" id="modal-share-btn" onclick="window.AnimeApp.copyWallpaperLink();">
+                <button class="btn-secondary-action" id="modal-share-btn" type="button">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px;">
                     <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
                     <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
@@ -1221,7 +1294,7 @@
       </div>
 
       <!-- Tab Switcher -->
-      <div class="auth-tabs">
+      <div class="auth-tabs" id="auth-tabs">
         <button class="auth-tab active" id="auth-tab-login" data-auth-tab="login">Login</button>
         <button class="auth-tab" id="auth-tab-register" data-auth-tab="register">Register</button>
       </div>
@@ -1326,6 +1399,190 @@
           <button type="button" class="auth-switch-link" id="auth-switch-to-login">Login instead</button>
         </p>
       </form>
+
+      <!-- MFA Verification Form (Login 2FA: TOTP or Single-Use Recovery Code) -->
+      <form class="auth-form mfa-panel" id="auth-mfa-verify-form" style="display:none;" autocomplete="off">
+        <div class="mfa-status-pill" id="mfa-verify-role-pill">Staff Verification</div>
+        <p class="mfa-description" id="mfa-verify-description">
+          Enter the 6-digit code from your authenticator app to complete sign-in.
+        </p>
+        <div class="auth-form-group" id="mfa-verify-otp-group">
+          <label class="auth-label" for="mfa-verify-otp-input">Authenticator Code</label>
+          <input
+            type="text"
+            id="mfa-verify-otp-input"
+            class="auth-input mfa-code-input"
+            placeholder="000000"
+            inputmode="numeric"
+            maxlength="8"
+            autocomplete="one-time-code"
+            spellcheck="false"
+          >
+          <span class="auth-field-error" id="mfa-verify-code-error"></span>
+        </div>
+        <div class="auth-form-group" id="mfa-verify-recovery-group" style="display:none;">
+          <label class="auth-label" for="mfa-verify-recovery-input">Single-Use Recovery Code</label>
+          <input
+            type="text"
+            id="mfa-verify-recovery-input"
+            class="auth-input mfa-code-input"
+            placeholder="XXXX-XXXX-XXXX"
+            maxlength="24"
+            autocomplete="off"
+            spellcheck="false"
+          >
+          <span class="auth-field-hint">Each recovery code can only be used once.</span>
+          <span class="auth-field-error" id="mfa-verify-recovery-error"></span>
+        </div>
+        <div class="auth-error-banner" id="mfa-verify-error-banner" style="display:none;"></div>
+        <button type="submit" class="btn-primary auth-submit-btn" id="mfa-verify-submit-btn">
+          <span class="auth-submit-text">Verify &amp; Sign In</span>
+          <span class="auth-submit-spinner" style="display:none;">
+            <svg class="auth-spinner-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+              <circle cx="12" cy="12" r="10" stroke-dasharray="31.4 31.4" stroke-linecap="round"></circle>
+            </svg>
+          </span>
+        </button>
+        <div class="mfa-action-links">
+          <button type="button" class="auth-switch-link" id="mfa-toggle-recovery-btn">Use a recovery code instead</button>
+          <button type="button" class="auth-switch-link mfa-muted-link" id="mfa-verify-back-btn">Back to Login</button>
+        </div>
+      </form>
+
+      <!-- MFA First-Time Enrollment View -->
+      <form class="auth-form mfa-panel" id="auth-mfa-enroll-form" style="display:none;" autocomplete="off">
+        <div class="mfa-status-pill" id="mfa-enroll-role-pill">Mandatory Staff Setup</div>
+        <p class="mfa-description">
+          Privileged AnimeWall accounts require two-factor authentication. Scan this QR code in Google Authenticator, 1Password, or Authy, then confirm with a 6-digit code.
+        </p>
+        <div class="mfa-qr-section" id="mfa-enroll-setup-box">
+          <div class="mfa-qr-frame" id="mfa-qr-container" aria-live="polite">
+            <span class="auth-field-hint">Generating local QR code...</span>
+          </div>
+          <div class="mfa-manual-box">
+            <div class="mfa-manual-row">
+              <span class="auth-label">Manual Setup Key</span>
+              <button type="button" class="mfa-copy-btn" id="mfa-copy-secret-btn">Copy Key</button>
+            </div>
+            <code class="mfa-secret-code" id="mfa-manual-secret" aria-label="TOTP Manual Secret"></code>
+            <button type="button" class="mfa-uri-toggle" id="mfa-copy-uri-btn">Copy provisioning URI (otpauth://)</button>
+          </div>
+        </div>
+        <div class="auth-form-group">
+          <label class="auth-label" for="mfa-enroll-otp-input">Confirm 6-Digit Code</label>
+          <input
+            type="text"
+            id="mfa-enroll-otp-input"
+            class="auth-input mfa-code-input"
+            placeholder="000000"
+            inputmode="numeric"
+            maxlength="8"
+            autocomplete="one-time-code"
+            spellcheck="false"
+          >
+          <span class="auth-field-error" id="mfa-enroll-otp-error"></span>
+        </div>
+        <div class="auth-error-banner" id="mfa-enroll-error-banner" style="display:none;"></div>
+        <button type="submit" class="btn-primary auth-submit-btn" id="mfa-enroll-submit-btn">
+          <span class="auth-submit-text">Activate Staff MFA</span>
+          <span class="auth-submit-spinner" style="display:none;">
+            <svg class="auth-spinner-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+              <circle cx="12" cy="12" r="10" stroke-dasharray="31.4 31.4" stroke-linecap="round"></circle>
+            </svg>
+          </span>
+        </button>
+        <div class="mfa-action-links">
+          <button type="button" class="auth-switch-link mfa-muted-link" id="mfa-enroll-back-btn">Cancel &amp; Return to Login</button>
+        </div>
+      </form>
+
+      <!-- One-Time Recovery Codes Display View -->
+      <div class="auth-form mfa-panel" id="auth-mfa-recovery-view" style="display:none;">
+        <div class="mfa-status-pill mfa-status-ok">MFA Active — Save Recovery Codes</div>
+        <p class="mfa-description">
+          Store these single-use recovery codes in a safe place. For your security, they are shown <strong>only once</strong> and cannot be retrieved later.
+        </p>
+        <div class="mfa-recovery-grid" id="mfa-recovery-codes-grid" aria-label="Single-use MFA recovery codes"></div>
+        <div class="mfa-recovery-actions">
+          <button type="button" class="btn-secondary mfa-inline-btn" id="mfa-copy-recovery-btn">Copy All Codes</button>
+          <button type="button" class="btn-secondary mfa-inline-btn" id="mfa-download-recovery-btn">Download .txt</button>
+        </div>
+        <label class="mfa-ack-label" for="mfa-recovery-ack-checkbox">
+          <input type="checkbox" id="mfa-recovery-ack-checkbox">
+          <span>I have saved these recovery codes securely.</span>
+        </label>
+        <button type="button" class="btn-primary auth-submit-btn" id="mfa-recovery-done-btn" disabled>
+          <span class="auth-submit-text">Continue</span>
+        </button>
+      </div>
+
+      <!-- Step-Up MFA Verification Form (for sensitive admin actions) -->
+      <form class="auth-form mfa-panel" id="auth-mfa-stepup-form" style="display:none;" autocomplete="off">
+        <div class="mfa-status-pill">Step-Up Security Check</div>
+        <p class="mfa-description" id="mfa-stepup-description">
+          Confirm a fresh authenticator or recovery code to authorize this sensitive action.
+        </p>
+        <div class="auth-form-group" id="mfa-stepup-otp-group">
+          <label class="auth-label" for="mfa-stepup-otp-input">Authenticator Code</label>
+          <input
+            type="text"
+            id="mfa-stepup-otp-input"
+            class="auth-input mfa-code-input"
+            placeholder="000000"
+            inputmode="numeric"
+            maxlength="8"
+            autocomplete="one-time-code"
+            spellcheck="false"
+          >
+          <span class="auth-field-error" id="mfa-stepup-otp-error"></span>
+        </div>
+        <div class="auth-form-group" id="mfa-stepup-recovery-group" style="display:none;">
+          <label class="auth-label" for="mfa-stepup-recovery-input">Single-Use Recovery Code</label>
+          <input
+            type="text"
+            id="mfa-stepup-recovery-input"
+            class="auth-input mfa-code-input"
+            placeholder="XXXX-XXXX-XXXX"
+            maxlength="24"
+            autocomplete="off"
+            spellcheck="false"
+          >
+          <span class="auth-field-error" id="mfa-stepup-recovery-error"></span>
+        </div>
+        <div class="auth-error-banner" id="mfa-stepup-error-banner" style="display:none;"></div>
+        <button type="submit" class="btn-primary auth-submit-btn" id="mfa-stepup-submit-btn">
+          <span class="auth-submit-text">Confirm &amp; Continue</span>
+          <span class="auth-submit-spinner" style="display:none;">
+            <svg class="auth-spinner-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+              <circle cx="12" cy="12" r="10" stroke-dasharray="31.4 31.4" stroke-linecap="round"></circle>
+            </svg>
+          </span>
+        </button>
+        <div class="mfa-action-links">
+          <button type="button" class="auth-switch-link" id="mfa-stepup-toggle-btn">Use a recovery code instead</button>
+          <button type="button" class="auth-switch-link mfa-muted-link" id="mfa-stepup-cancel-btn">Cancel</button>
+        </div>
+      </form>
+
+      <!-- Account Security Summary View (for rotating recovery codes via step-up MFA) -->
+      <div class="auth-form mfa-panel" id="auth-mfa-security-panel" style="display:none;">
+        <div class="mfa-status-pill mfa-status-ok" id="mfa-security-badge">MFA Active</div>
+        <p class="mfa-description" id="mfa-security-summary">
+          Two-factor authentication protects your staff session. Rotating recovery codes invalidates all previous codes and requires fresh step-up verification.
+        </p>
+        <div class="auth-error-banner" id="mfa-security-error-banner" style="display:none;"></div>
+        <button type="button" class="btn-primary auth-submit-btn" id="mfa-regenerate-codes-btn">
+          <span class="auth-submit-text">Regenerate Recovery Codes</span>
+          <span class="auth-submit-spinner" style="display:none;">
+            <svg class="auth-spinner-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+              <circle cx="12" cy="12" r="10" stroke-dasharray="31.4 31.4" stroke-linecap="round"></circle>
+            </svg>
+          </span>
+        </button>
+        <div class="mfa-action-links">
+          <button type="button" class="auth-switch-link mfa-muted-link" id="mfa-security-close-btn">Close</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -1338,15 +1595,32 @@
       <div class="user-dropdown-info">
         <span class="user-dropdown-name" id="user-dropdown-name">User</span>
         <span class="user-dropdown-email" id="user-dropdown-email">user@email.com</span>
+        <span class="user-dropdown-role-badge" id="user-dropdown-role-badge" style="display:none;"></span>
       </div>
     </div>
     <div class="user-dropdown-divider"></div>
+    <div class="user-dropdown-workspace-nav" id="user-dropdown-workspace-nav" style="display:none;"></div>
+    <a href="#dashboard" class="user-dropdown-item" id="user-dropdown-dashboard">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:15px;height:15px;">
+        <rect x="3" y="3" width="7" height="7"></rect>
+        <rect x="14" y="3" width="7" height="7"></rect>
+        <rect x="14" y="14" width="7" height="7"></rect>
+        <rect x="3" y="14" width="7" height="7"></rect>
+      </svg>
+      <span id="user-dropdown-dashboard-label">My Dashboard</span>
+    </a>
     <a href="#favorites" class="user-dropdown-item" id="user-dropdown-favorites">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:15px;height:15px;">
         <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path>
       </svg>
       <span>My Favorites</span>
     </a>
+    <button class="user-dropdown-item" id="user-dropdown-security" style="display:none;">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:15px;height:15px;">
+        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+      </svg>
+      <span>Security &amp; MFA</span>
+    </button>
     <button class="user-dropdown-item user-dropdown-logout" id="user-dropdown-logout">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:15px;height:15px;">
         <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
@@ -1481,9 +1755,11 @@
 
   <!-- Scripts -->
   <script src="js/config.js?v=1.0"></script>
-  <script src="js/api.js?v=5.2"></script>
-  <script src="js/auth.js?v=5.1"></script>
+  <script src="js/qr.js?v=1.0"></script>
+  <script src="js/api.js?v=5.5"></script>
+  <script src="js/auth.js?v=5.4"></script>
   <script src="js/data.js?v=5.1"></script>
-  <script src="js/app.js?v=5.2"></script>
+  <script src="js/dashboard.js?v=1.0"></script>
+  <script src="js/app.js?v=5.5"></script>
 </body>
 </html>

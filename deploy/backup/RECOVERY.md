@@ -35,8 +35,9 @@ python -m app.scripts.cleanup_backups --retention-days 14 --min-keep 7
 Requires `DATABASE_RESTORE_TEST_URL` pointing to a dedicated isolated test server/database distinct from `DATABASE_URL`:
 ```bash
 cd backend
-python -m app.scripts.verify_restore --expected-revision 20261118_animewall_features
+python -m app.scripts.verify_restore --expected-revision 20261204_m4_granular_rbac
 ```
+(Replace `--expected-revision` with `alembic heads` output whenever new migrations are applied.)
 
 ## 5. Scheduling Templates
 

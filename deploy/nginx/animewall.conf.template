@@ -1,15 +1,24 @@
 # AnimeWall Generic Nginx Reverse Proxy & HTTPS Template
 # Replace all YOUR_* placeholders before enabling on your host.
+# Copy `deploy/nginx/snippets/*.conf` to `/etc/nginx/snippets/` alongside this template.
 #
 # Alignment notes:
 # - Upload body size: `client_max_body_size 18m` accommodates backend's 15 MB file limit + multipart overhead.
 # - Trusted proxy headers: `X-Forwarded-For` and `X-Forwarded-Proto` match backend `TRUSTED_PROXY_HOSTS`
 #   (e.g. `["127.0.0.1/32"]` when Nginx runs on the same host) and `python -m app.server`.
 # - Edge rate limiting provides defense-in-depth alongside backend Redis rate limiting.
+# - Security headers live in shared snippets (`snippets/animewall-frontend-headers.conf` and
+#   `snippets/animewall-api-headers.conf`) so location `Cache-Control` rules never drop inherited
+#   headers and `/api/*` never receives duplicate or contradictory headers.
+
+# Sanitized access log format (logs `$uri` without query args, cookies, auth headers, or bodies)
+log_format animewall_sanitized '$remote_addr - [$time_iso8601] "$request_method $uri $server_protocol" '
+                               '$status $body_bytes_sent rt=$request_time';
 
 # Edge rate-limiting zones (adjust bursts/rates to traffic profile)
 limit_req_zone $binary_remote_addr zone=animewall_api_general:10m rate=30r/s;
 limit_req_zone $binary_remote_addr zone=animewall_api_auth:10m rate=10r/m;
+limit_req_zone $binary_remote_addr zone=animewall_api_mfa:10m rate=6r/m;
 limit_req_zone $binary_remote_addr zone=animewall_api_upload:10m rate=5r/m;
 limit_req_status 429;
 
@@ -18,11 +27,13 @@ upstream animewall_backend {
     keepalive 32;
 }
 
-# Redirect all plain HTTP traffic to HTTPS
+# Redirect all plain HTTP traffic to HTTPS (HSTS is intentionally never set on port 80)
 server {
     listen 80;
     listen [::]:80;
     server_name YOUR_APP_DOMAIN YOUR_API_DOMAIN;
+
+    access_log /var/log/nginx/animewall.access.log animewall_sanitized;
 
     return 301 https://$host$request_uri;
 }
@@ -42,6 +53,8 @@ server {
     ssl_session_timeout 10m;
     ssl_prefer_server_ciphers off;
 
+    access_log /var/log/nginx/animewall.access.log animewall_sanitized;
+
     # Match backend 15 MB artwork upload limit + multipart boundaries/metadata
     client_max_body_size 18m;
 
@@ -49,41 +62,46 @@ server {
     root /var/www/animewall;
     index index.html;
 
-    # TLS + security headers on frontend responses
-    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-    add_header X-Content-Type-Options "nosniff" always;
-    add_header X-Frame-Options "DENY" always;
-    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-    add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()" always;
-
     # Keep runtime config fresh so environment endpoint updates take effect immediately
     location = /js/config.js {
+        include snippets/animewall-frontend-headers.conf;
         add_header Cache-Control "no-cache, no-store, must-revalidate" always;
-        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-        add_header X-Content-Type-Options "nosniff" always;
     }
 
-    # Cache versioned static assets cleanly
+    # Cache versioned static assets cleanly while preserving all security headers
     location ~* \.(?:css|js|svg|png|jpg|jpeg|webp|woff2?)$ {
         expires 7d;
+        include snippets/animewall-frontend-headers.conf;
         add_header Cache-Control "public, max-age=604800" always;
-        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-        add_header X-Content-Type-Options "nosniff" always;
         try_files $uri =404;
     }
 
+    # Staff/user MFA endpoints: enroll/begin, enroll/verify, verify, step-up,
+    # recovery-codes/regenerate, and disable — strict edge brute-force defense-in-depth
+    # with burst headroom for enrollment retry + preflight before backend Redis limits.
+    location ~ ^/api/auth/mfa/ {
+        limit_req zone=animewall_api_mfa burst=5 nodelay;
+        limit_req_log_level warn;
+        proxy_pass http://animewall_backend;
+        include snippets/animewall-proxy-params.conf;
+        include snippets/animewall-api-headers.conf;
+    }
+
+    # Owner-only user MFA reset endpoint
+    location ~ ^/api/admin/users/[^/]+/mfa/reset$ {
+        limit_req zone=animewall_api_mfa burst=3 nodelay;
+        limit_req_log_level warn;
+        proxy_pass http://animewall_backend;
+        include snippets/animewall-proxy-params.conf;
+        include snippets/animewall-api-headers.conf;
+    }
+
     # Auth endpoints — tighter edge throttling before backend Redis limiter
-    location ~ ^/api/auth/(login|register)$ {
+    location ~ ^/api/auth/(login|register|refresh|logout)$ {
         limit_req zone=animewall_api_auth burst=5 nodelay;
         proxy_pass http://animewall_backend;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_no_cache 1;
-        proxy_cache_bypass 1;
+        include snippets/animewall-proxy-params.conf;
+        include snippets/animewall-api-headers.conf;
     }
 
     # Wallpaper upload submissions — align size & timeout cleanly
@@ -92,37 +110,33 @@ server {
         client_max_body_size 18m;
         proxy_read_timeout 60s;
         proxy_pass http://animewall_backend;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_no_cache 1;
-        proxy_cache_bypass 1;
+        include snippets/animewall-proxy-params.conf;
+        include snippets/animewall-api-headers.conf;
     }
 
     # General FastAPI backend routes
     location /api/ {
         limit_req zone=animewall_api_general burst=40 nodelay;
         proxy_pass http://animewall_backend;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_no_cache 1;
-        proxy_cache_bypass 1;
+        include snippets/animewall-proxy-params.conf;
+        include snippets/animewall-api-headers.conf;
+    }
+
+    # Block unintentional exposure of API docs, OpenAPI schema, or hidden dotfiles (.env, .git)
+    location ~ ^/(docs|redoc|openapi\.json)$ {
+        include snippets/animewall-api-headers.conf;
+        return 404;
+    }
+
+    location ~ /\.(?!well-known) {
+        include snippets/animewall-frontend-headers.conf;
+        return 404;
     }
 
     # Frontend SPA / entry document
     location / {
+        include snippets/animewall-frontend-headers.conf;
         add_header Cache-Control "no-cache" always;
-        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-        add_header X-Content-Type-Options "nosniff" always;
-        add_header X-Frame-Options "DENY" always;
-        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
         try_files $uri $uri/ /index.html;
     }
 }

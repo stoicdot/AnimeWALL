@@ -91,7 +91,7 @@ async def request_download(
         selectinload(Wallpaper.assets), selectinload(Wallpaper.rights_records)
     ).where(
         Category.is_active.is_(True), Wallpaper.public_id == public_id,
-        Wallpaper.is_active.is_(True), Wallpaper.rights_verified.is_(True), Wallpaper.deleted_at.is_(None),
+        *public_wallpaper_rights_filters(),
     )
     wallpaper = await session.scalar(stmt)
     if wallpaper is None:
@@ -102,7 +102,13 @@ async def request_download(
     decision = evaluate_wallpaper_rights(wallpaper.rights_records, {"artwork"}, purpose="download")
     if not decision.allowed:
         raise APIError(403, "DOWNLOAD_NOT_PERMITTED", "The rights record does not permit this download.", {"reasons": list(decision.reasons)})
-    asset = next((item for item in wallpaper.assets if item.variant == variant), None)
+    asset = next(
+        (
+            item for item in wallpaper.assets
+            if item.variant == variant and item.bucket == settings.supabase_originals_bucket
+        ),
+        None,
+    )
     if asset is None:
         raise APIError(404, "ASSET_VARIANT_NOT_FOUND", f"No {variant} download is available for this wallpaper.")
     try:

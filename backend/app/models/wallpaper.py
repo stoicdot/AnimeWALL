@@ -38,7 +38,7 @@ class Wallpaper(Base, TimestampMixin):
             name="valid_orientation",
         ),
         CheckConstraint(
-            "submission_status IN ('pending', 'approved', 'rejected')",
+            "submission_status IN ('pending', 'info_requested', 'approved', 'rejected')",
             name="valid_submission_status",
         ),
         CheckConstraint(

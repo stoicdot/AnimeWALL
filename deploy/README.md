@@ -20,6 +20,6 @@
 3. Missing or invalid `ANIMEWALL_API_BASE_URL` in production fails explicitly (`API_CONFIG_ERROR`) and never falls back to `localhost`.
 
 ## 3. Nginx & HTTPS Termination
-1. Copy `deploy/nginx/animewall.conf.template` to `/etc/nginx/sites-available/animewall.conf`, replace `YOUR_APP_DOMAIN` / `YOUR_API_DOMAIN` and TLS cert paths, test with `nginx -t`, and reload.
+1. Copy `deploy/nginx/snippets/*.conf` to `/etc/nginx/snippets/` and `deploy/nginx/animewall.conf.template` to `/etc/nginx/sites-available/animewall.conf`, replace `YOUR_APP_DOMAIN` / `YOUR_API_DOMAIN` and TLS cert paths, test with `nginx -t`, and reload.
 2. Confirm HTTP (`:80`) redirects `301` to HTTPS (`:443`), `Strict-Transport-Security` appears only on HTTPS responses (`HTTPS_ENABLED=true`), and `/docs` / `/redoc` / `/openapi.json` return `404`.
 3. Verify shared Redis rate-limit counters across multiple backend workers (`WEB_CONCURRENCY > 1`) before opening production traffic.

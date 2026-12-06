@@ -2,7 +2,7 @@
 """Permission checks for publishing and distributing wallpapers."""
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Sequence
 
 from sqlalchemy import func, inspect
@@ -166,10 +166,30 @@ def public_wallpaper_rights_filters(now: datetime | None = None) -> tuple[Any, .
     return (
         Wallpaper.is_active.is_(True),
         Wallpaper.rights_verified.is_(True),
+        Wallpaper.submission_status == "approved",
         Wallpaper.deleted_at.is_(None),
         has_artwork_record,
         ~has_invalid_or_expired_record,
     )
+
+
+def summarize_rights_expiry(
+    expires_at: datetime | None,
+    *,
+    now: datetime | None = None,
+    soon_days: int = 14,
+) -> tuple[bool, str]:
+    """Return (is_expired, status_label) for a rights expiry timestamp."""
+    if expires_at is None:
+        return False, "no_expiry"
+    current_time = now or datetime.now(timezone.utc)
+    if expires_at.tzinfo is None or expires_at.utcoffset() is None:
+        return True, "invalid"
+    if expires_at <= current_time:
+        return True, "expired"
+    if expires_at <= current_time + timedelta(days=soon_days):
+        return False, "expiring_soon"
+    return False, "active"
 
 
 def is_wallpaper_publicly_displayable(
@@ -184,6 +204,7 @@ def is_wallpaper_publicly_displayable(
     if (
         not getattr(wallpaper, "is_active", False)
         or not getattr(wallpaper, "rights_verified", False)
+        or getattr(wallpaper, "submission_status", None) != "approved"
         or getattr(wallpaper, "deleted_at", None) is not None
         or category is None
         or not getattr(category, "is_active", False)

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
+from cryptography.fernet import Fernet
 from httpx import ASGITransport, AsyncClient
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -51,6 +52,7 @@ def _prod_settings(**overrides) -> Settings:
         "app_env": "production",
         "debug": False,
         "jwt_secret_key": "prod-9xK#m2!pQ7zL@4vN8wR6yT1bC5fH0jD3",
+        "mfa_encryption_key": Fernet.generate_key().decode("ascii"),
         "supabase_url": "https://prodproj.supabase.co",
         "supabase_service_role_key": "sb-secret-prod-service-role-key-1234567890",
         "cors_origins": ["https://animewall.example"],

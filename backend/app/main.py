@@ -51,6 +51,7 @@ def create_app(app_settings: Settings | None = None) -> FastAPI:
         openapi_url=openapi_url,
         lifespan=lifespan,
     )
+    application.state.settings = active_settings
     application.add_exception_handler(APIError, api_error_handler)
     application.add_exception_handler(StarletteHTTPException, http_error_handler)
     application.add_exception_handler(RequestValidationError, validation_error_handler)
